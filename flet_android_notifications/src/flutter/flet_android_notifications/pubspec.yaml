@@ -8,7 +8,7 @@ environment:
   flutter: ">=3.38.1"
 
 dependencies:
-  flet: ">=0.82.0"
+  flet: ">=1.1.2 <2.0.0"
   flutter:
     sdk: flutter
   flutter_local_notifications: ^22.3.0

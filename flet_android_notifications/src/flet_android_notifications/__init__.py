@@ -10,3 +10,4 @@ from .flet_android_notifications import (
     NotificationMessage,
     NotificationPerson,
 )
+from .background_scheduler import background_scheduler

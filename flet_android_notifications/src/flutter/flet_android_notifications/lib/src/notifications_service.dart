@@ -1,8 +1,12 @@
 import 'dart:async';
+import 'dart:isolate';
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
+import 'scheduler_stub.dart' if (dart.library.io) 'scheduler_socket.dart';
 import 'dart:convert';
 import 'dart:math' show Random;
 import 'dart:typed_data' show Int64List;
-import 'dart:ui' show Color, DartPluginRegistrant;
+import 'dart:ui' show Color, DartPluginRegistrant, IsolateNameServer, PluginUtilities;
+import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flet/flet.dart' show FletService;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -22,23 +26,65 @@ Map<String, dynamic> _notificationResponseToMap(NotificationResponse response) =
       "response_type": response.notificationResponseType.name,
     };
 
+const _portName = 'flet_android_notifications_events';
+
+@pragma('vm:entry-point')
+Future<void> workerNotifications(String path) =>
+    startSchedulerSocket(path, _BackgroundScheduler()._onMethod);
+
+Future<bool> _registerWorker() async {
+  const worker = MethodChannel('flet_android_background');
+  final handle = PluginUtilities.getCallbackHandle(workerNotifications)!;
+  return await worker.invokeMethod<bool>('notification_bridge', {'handle': handle.toRawHandle()}) == true;
+}
+
+Future<String> _persist(Map<String, dynamic> event) async {
+  final prefs = await SharedPreferences.getInstance();
+  final random = Random.secure();
+  final nonce = base64UrlEncode(List.generate(16, (_) => random.nextInt(256)));
+  final id = '${DateTime.now().microsecondsSinceEpoch}_$nonce';
+  final encoded = jsonEncode({...event, 'event_id': id});
+  if (!await prefs.setString('$_backgroundResponsePrefix$id', encoded)) {
+    throw StateError('Could not persist notification response');
+  }
+  return encoded;
+}
+
 String _notificationResponseToJson(NotificationResponse response) =>
     jsonEncode(_notificationResponseToMap(response));
 
 @pragma('vm:entry-point')
 Future<void> notificationTapBackground(NotificationResponse response) async {
   DartPluginRegistrant.ensureInitialized();
-  final prefs = await SharedPreferences.getInstance();
-  final random = Random.secure();
-  final nonce = base64UrlEncode(List.generate(16, (_) => random.nextInt(256)));
-  // Separate keys avoid read-modify-write races across background isolates.
-  final key = '$_backgroundResponsePrefix${DateTime.now().microsecondsSinceEpoch}_$nonce';
-  if (!await prefs.setString(key, _notificationResponseToJson(response))) {
-    throw StateError('Could not persist notification response');
+  if (response.notificationResponseType != NotificationResponseType.selectedNotification) {
+    try {
+      const worker = MethodChannel('flet_android_background');
+      final event = _notificationResponseToMap(response);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      if ((prefs.getStringList('notification_scheduler_actions') ?? []).contains(response.actionId)) {
+        final path = prefs.getString('notification_scheduler_socket');
+        if (path != null) {
+          try {
+            await startSchedulerSocket(path, _BackgroundScheduler()._onMethod);
+            event['scheduler_socket'] = path;
+          } catch (error) {
+            debugPrint('Notification scheduler unavailable: $error');
+          }
+        }
+      }
+      if (await worker.invokeMethod<bool>('dispatch_notification', event) == true) return;
+    } on MissingPluginException {
+      // Standalone notification apps replay on next launch.
+    } on PlatformException catch (error) {
+      debugPrint('Notification work enqueue failed: $error');
+    }
   }
+  await _persist(_notificationResponseToMap(response));
+  IsolateNameServer.lookupPortByName(_portName)?.send(true);
 }
 
-class NotificationsService extends FletService {
+class NotificationsService extends FletService with _NotificationMethods {
   NotificationsService({required super.control});
 
   static final _services = <NotificationsService>[];
@@ -46,16 +92,72 @@ class NotificationsService extends FletService {
   static String? _lastLaunchResponse;
   bool get _active => _services.isNotEmpty && identical(_services.last, this);
 
-  final FlutterLocalNotificationsPlugin _plugin =
-      FlutterLocalNotificationsPlugin();
   Completer<bool>? _initCompleter;
-  DateTime? _lastShowTime;
   bool _launchResponseReplayed = false;
+  static ReceivePort? _port;
+  final _pending = <String, int>{};
+  static const _worker = MethodChannel('flet_android_background');
+  static const _outcomes = MethodChannel('flet_android_background/outcomes');
+  bool _workerAvailable = false;
+  final _retries = <String, Timer>{};
+  final _observed = <int, String>{};
+  AppLifecycleListener? _lifecycle;
+  Timer? _monitor;
+  bool _checking = false;
+
+  void _wake() {
+    if (_initCompleter?.isCompleted != true) {
+      _ensureInitialized().then((ready) {
+        if (ready && _active) _wake();
+      });
+      return;
+    }
+    _replayPending = _replayPending.then((_) async {
+      if (_active) await _replayBackgroundNotificationResponses();
+    }).catchError((Object error) {
+      debugPrint('Notification replay failed: $error');
+    });
+  }
+
+  Future<void> _observe() async {
+    if (!_active || _checking || !control.hasEventHandler('notification_posted')) return;
+    _checking = true;
+    try {
+      final current = await _plugin.getActiveNotifications();
+      if (!_active) return;
+      _observed.removeWhere((id, _) => !current.any((n) => n.id == id));
+      for (final n in current) {
+        if (n.id == null) continue;
+        final event = {'response_type': 'notificationPosted', 'notification_id': n.id,
+          'title': n.title, 'body': n.body, 'payload': n.payload};
+        final fingerprint = jsonEncode(event);
+        if (_observed[n.id] == fingerprint) continue;
+        final encoded = await _persist(event);
+        _observed[n.id!] = fingerprint;
+        if (_active) _emitEncoded(encoded);
+      }
+    } catch (error) {
+      debugPrint('Notification observation failed: $error');
+    } finally {
+      _checking = false;
+    }
+  }
 
   @override
   void init() {
     super.init();
     _services.add(this);
+    _outcomes.setMethodCallHandler((call) async {
+      if (call.method == 'replay' && _services.isNotEmpty) _services.last._wake();
+    });
+    if (_port == null) {
+      _port = ReceivePort()..listen((_) {
+        if (_services.isNotEmpty) _services.last._wake();
+      });
+      IsolateNameServer.removePortNameMapping(_portName);
+      IsolateNameServer.registerPortWithName(_port!.sendPort, _portName);
+    }
+    _lifecycle = AppLifecycleListener(onResume: _wake);
     control.addInvokeMethodListener(_onMethod);
     _ensureInitialized();
   }
@@ -63,6 +165,16 @@ class NotificationsService extends FletService {
   @override
   void dispose() {
     _services.remove(this);
+    _lifecycle?.dispose();
+    _lifecycle = null;
+    _monitor?.cancel();
+    _resetRetries();
+    if (_services.isEmpty) {
+      _outcomes.setMethodCallHandler(null);
+      IsolateNameServer.removePortNameMapping(_portName);
+      _port?.close();
+      _port = null;
+    }
     control.removeInvokeMethodListener(_onMethod);
     super.dispose();
   }
@@ -86,7 +198,9 @@ class NotificationsService extends FletService {
         settings: initSettings,
         onDidReceiveNotificationResponse: (response) {
           if (_services.isNotEmpty) {
-            _services.last._emitNotificationResponse(response);
+            final target = _services.last;
+            _replayPending = _replayPending.then((_) => target._emitNotificationResponse(response))
+                .catchError((Object error) => debugPrint('Notification persistence failed: $error'));
           } else {
             _replayPending = _replayPending
                 .then((_) => notificationTapBackground(response))
@@ -99,7 +213,15 @@ class NotificationsService extends FletService {
       );
       initialized = result ?? false;
       if (initialized) {
-        // Serialize queue draining across service instances.
+        try {
+          _workerAvailable = await _registerWorker();
+        } on MissingPluginException {
+        } on PlatformException catch (error) {
+          debugPrint('No worker bridge: $error');
+        }
+        if (_services.contains(this) && control.hasEventHandler('notification_posted')) {
+          _monitor ??= Timer.periodic(const Duration(seconds: 3), (_) => _observe());
+        }
         _replayPending = _replayPending.then((_) async {
           for (final replay in [
             _replayLaunchNotificationResponse,
@@ -124,18 +246,89 @@ class NotificationsService extends FletService {
     return completer.future;
   }
 
-  void _emitNotificationResponse(NotificationResponse response,
-      {bool skipDebounce = false}) {
-    if (!_active) return;
-    final hasAction = response.actionId != null && response.actionId!.isNotEmpty;
-    // Debounce immediate OEM body taps; always deliver explicit actions.
-    if (!skipDebounce &&
-        !hasAction &&
-        _lastShowTime != null &&
-        DateTime.now().difference(_lastShowTime!).inMilliseconds < 300) {
-      return;
+  Future<void> _emitNotificationResponse(NotificationResponse response) async {
+    final encoded = await _persist(_notificationResponseToMap(response));
+    if (_active) {
+      _emitEncoded(encoded);
+    } else if (_services.isNotEmpty) {
+      _services.last._wake();
     }
-    control.triggerEvent("notification_tap", _notificationResponseToJson(response));
+  }
+
+  void _resetRetries() {
+    for (final timer in _retries.values) {
+      timer.cancel();
+    }
+    _retries.clear();
+    _pending.clear();
+  }
+
+  void _deliver(String id, String event, String encoded) {
+    final attempt = (_pending[id] ?? 0) + 1;
+    _pending[id] = attempt;
+    if (attempt < 4) {
+      _retries[id] = Timer(Duration(seconds: 5 << (attempt - 1)), () async {
+        if (!_active || _pending[id] != attempt) return;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.reload();
+        if (_active && _pending[id] == attempt && (id.startsWith('work-') || prefs.containsKey('$_backgroundResponsePrefix$id'))) {
+          _deliver(id, event, encoded);
+        }
+      });
+    }
+    control.triggerEvent(event, encoded);
+  }
+
+  static Map<String, dynamic> _decode(String encoded) {
+    try {
+      final value = jsonDecode(encoded);
+      if (value is Map<String, dynamic>) return value;
+    } on FormatException {
+      // Preserve legacy text as payload.
+    }
+    return {'payload': encoded};
+  }
+
+  static String _event(Map<String, dynamic> data) => switch (data['response_type']) {
+    'notificationDismissed' => 'notification_dismissed',
+    'notificationPosted' => 'notification_posted',
+    _ => 'notification_tap',
+  };
+
+  void _emitEncoded(String encoded) {
+    final data = _decode(encoded);
+    final id = data['event_id'] as String;
+    final event = _event(data);
+    if (control.hasEventHandler(event) && !_pending.containsKey(id)) _deliver(id, event, encoded);
+  }
+
+  @override
+  Future<dynamic> _onMethod(String name, dynamic args) async {
+    if (name == 'ack_notification') {
+      final id = args['event_id'] as String;
+      final prefs = await SharedPreferences.getInstance();
+      final saved = id.startsWith('work-')
+          ? await _worker.invokeMethod<bool>('ack_notification', {'event_id': id})
+          : await prefs.remove('$_backgroundResponsePrefix$id');
+      if (saved != true) return 'error:ACK failed';
+      _retries.remove(id)?.cancel();
+      _pending.remove(id);
+      return 'ok';
+    }
+    if (name == 'replay_notifications') {
+      await _ensureInitialized();
+      _resetRetries();
+      _wake();
+      await _replayPending;
+      return 'ok';
+    }
+    if (name == 'worker_bridge') {
+      if (!await _ensureInitialized() || !await _registerWorker()) return 'error:Worker unavailable';
+      return 'ok';
+    }
+    final result = await super._onMethod(name, args);
+    if (name == 'show_notification' && result == 'ok') await _observe();
+    return result;
   }
 
   Future<void> _replayLaunchNotificationResponse() async {
@@ -149,7 +342,7 @@ class NotificationsService extends FletService {
     if (response != null) {
       final encoded = _notificationResponseToJson(response);
       if (_lastLaunchResponse == encoded) return;
-      _emitNotificationResponse(response, skipDebounce: true);
+      await _emitNotificationResponse(response);
       _lastLaunchResponse = encoded;
     }
   }
@@ -158,27 +351,86 @@ class NotificationsService extends FletService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     if (!_active) return;
-    // Drain pre-0.11.1 entries too; new callbacks never modify this list.
+    if (_workerAvailable) {
+      final failed = await _worker.invokeListMethod<String>('pending_notifications');
+      for (final encoded in failed ?? const <String>[]) {
+        if (!_active) return;
+        _emitEncoded(encoded);
+      }
+    }
     final legacy = prefs.getStringList(_backgroundResponsesKey) ?? <String>[];
-    for (var i = 0; i < legacy.length; i++) {
-      if (!_active) return;
-      control.triggerEvent("notification_tap", legacy[i]);
-      final saved = i == legacy.length - 1
-          ? await prefs.remove(_backgroundResponsesKey)
-          : await prefs.setStringList(_backgroundResponsesKey, legacy.sublist(i + 1));
-      if (!saved) throw StateError('Could not acknowledge notification response');
+    if (legacy.isNotEmpty) {
+      // Save stable IDs before copying. Interrupted transfers resume at the same keys.
+      final batch = DateTime.now().microsecondsSinceEpoch;
+      for (var i = 0; i < legacy.length; i++) {
+        final data = _decode(legacy[i]);
+        data['event_id'] ??= 'legacy_${batch}_${i.toString().padLeft(8, '0')}';
+        legacy[i] = jsonEncode(data);
+      }
+      if (!await prefs.setStringList(_backgroundResponsesKey, legacy)) {
+        throw StateError('Cannot identify legacy responses');
+      }
+      for (final encoded in legacy) {
+        final id = _decode(encoded)['event_id'];
+        if (!await prefs.setString('$_backgroundResponsePrefix$id', encoded)) {
+          throw StateError('Cannot migrate legacy response');
+        }
+      }
+      if (!await prefs.remove(_backgroundResponsesKey)) throw StateError('Cannot finish migration');
     }
     final keys = prefs.getKeys().where((key) => key.startsWith(_backgroundResponsePrefix)).toList()..sort();
+    final unrouted = <String>[];
     for (final key in keys) {
       if (!_active) return;
-      final responseJson = prefs.getString(key);
-      if (responseJson == null) continue;
-      control.triggerEvent("notification_tap", responseJson);
-      if (!await prefs.remove(key)) {
-        throw StateError('Could not acknowledge notification response');
+      var encoded = prefs.getString(key);
+      if (encoded == null) continue;
+      final data = _decode(encoded);
+      final id = key.substring(_backgroundResponsePrefix.length);
+      if (data['event_id'] != id) {
+        encoded = jsonEncode({...data, 'event_id': id});
+        if (!await prefs.setString(key, encoded)) throw StateError('Cannot identify response');
+      }
+      if (!control.hasEventHandler(_event(data)) && !_pending.containsKey(id)) {
+        unrouted.add(key);
+      } else if (_active) {
+        _emitEncoded(encoded);
+      }
+    }
+    if (unrouted.length > 256 && _active) {
+      debugPrint('Trimming notification backlog without a handler');
+      for (final key in unrouted.take(unrouted.length - 256)) {
+        if (!_active) return;
+        await prefs.remove(key);
       }
     }
   }
+
+}
+
+class _BackgroundScheduler with _NotificationMethods {
+  bool _initialized = false;
+
+  @override
+  Future<bool> _ensureInitialized() async {
+    if (!_initialized) {
+      tz_data.initializeTimeZones();
+      _initialized = true;
+    }
+    return true;
+  }
+}
+
+mixin _NotificationMethods {
+  final _plugin = FlutterLocalNotificationsPlugin();
+
+  Future<bool> _ensureInitialized();
+
+  NotificationDismissedIsolate? _dismissIsolate(String? mode) => switch (mode) {
+    null => null,
+    'foreground' => NotificationDismissedIsolate.main,
+    'background' => NotificationDismissedIsolate.background,
+    _ => throw ArgumentError('Unknown dismissal mode'),
+  };
 
   Importance _parseImportance(String value) {
     switch (value) {
@@ -549,6 +801,7 @@ class NotificationsService extends FletService {
     bool onlyAlertOnce = false,
     NotificationVisibility? visibility,
     String? subText,
+    NotificationDismissedIsolate? dismissIsolate,
     bool channelBypassDnd = false,
     Int64List? vibrationPattern,
     int? timeoutAfter,
@@ -587,6 +840,7 @@ class NotificationsService extends FletService {
       onlyAlertOnce: onlyAlertOnce,
       visibility: visibility,
       subText: subText,
+      dismissIsolate: dismissIsolate,
       channelBypassDnd: channelBypassDnd,
       vibrationPattern: vibrationPattern,
       timeoutAfter: timeoutAfter,
@@ -644,6 +898,13 @@ class NotificationsService extends FletService {
   Future<dynamic> _onMethod(String name, dynamic args) async {
     try {
       switch (name) {
+        case "enable_background_scheduling":
+          final prefs = await SharedPreferences.getInstance();
+          if (!await prefs.setString('notification_scheduler_socket', args["path"] as String) ||
+              !await prefs.setStringList('notification_scheduler_actions', List<String>.from(args["actions"]))) {
+            throw StateError('Could not register the background scheduler');
+          }
+          return "ok";
         case "show_notification":
           final a = Map<String, dynamic>.from(args as Map);
           final importance = _parseImportance(a["importance"] as String);
@@ -685,6 +946,7 @@ class NotificationsService extends FletService {
             onlyAlertOnce: a["only_alert_once"] as bool? ?? false,
             visibility: _parseVisibility(a["visibility"] as String?),
             subText: a["sub_text"] as String?,
+            dismissIsolate: _dismissIsolate(a["dismiss_mode"] as String?),
             channelBypassDnd: a["channel_bypass_dnd"] as bool? ?? false,
             vibrationPattern: a["vibration_pattern"] != null
                 ? Int64List.fromList(
@@ -742,6 +1004,7 @@ class NotificationsService extends FletService {
             onlyAlertOnce: a["only_alert_once"] as bool? ?? false,
             visibility: _parseVisibility(a["visibility"] as String?),
             subText: a["sub_text"] as String?,
+            dismissIsolate: _dismissIsolate(a["dismiss_mode"] as String?),
             channelBypassDnd: a["channel_bypass_dnd"] as bool? ?? false,
             vibrationPattern: a["vibration_pattern"] != null
                 ? Int64List.fromList(
@@ -790,6 +1053,7 @@ class NotificationsService extends FletService {
             onlyAlertOnce: a["only_alert_once"] as bool? ?? false,
             visibility: _parseVisibility(a["visibility"] as String?),
             subText: a["sub_text"] as String?,
+            dismissIsolate: _dismissIsolate(a["dismiss_mode"] as String?),
             channelBypassDnd: a["channel_bypass_dnd"] as bool? ?? false,
             vibrationPattern: a["vibration_pattern"] != null
                 ? Int64List.fromList(
@@ -847,6 +1111,7 @@ class NotificationsService extends FletService {
             onlyAlertOnce: a["only_alert_once"] as bool? ?? false,
             visibility: _parseVisibility(a["visibility"] as String?),
             subText: a["sub_text"] as String?,
+            dismissIsolate: _dismissIsolate(a["dismiss_mode"] as String?),
             channelBypassDnd: a["channel_bypass_dnd"] as bool? ?? false,
             vibrationPattern: a["vibration_pattern"] != null
                 ? Int64List.fromList(
@@ -908,6 +1173,7 @@ class NotificationsService extends FletService {
             onlyAlertOnce: a["only_alert_once"] as bool? ?? false,
             visibility: _parseVisibility(a["visibility"] as String?),
             subText: a["sub_text"] as String?,
+            dismissIsolate: _dismissIsolate(a["dismiss_mode"] as String?),
             channelBypassDnd: a["channel_bypass_dnd"] as bool? ?? false,
             vibrationPattern: a["vibration_pattern"] != null
                 ? Int64List.fromList(
@@ -1112,6 +1378,7 @@ class NotificationsService extends FletService {
     bool onlyAlertOnce = false,
     NotificationVisibility? visibility,
     String? subText,
+    NotificationDismissedIsolate? dismissIsolate,
     bool channelBypassDnd = false,
     Int64List? vibrationPattern,
     int? timeoutAfter,
@@ -1122,7 +1389,7 @@ class NotificationsService extends FletService {
     if (!initialized) {
       throw Exception('Notification plugin failed to initialize');
     }
-    _lastShowTime = DateTime.now();
+
 
     final details = _buildNotificationDetails(
       channelId: channelId,
@@ -1152,6 +1419,7 @@ class NotificationsService extends FletService {
       onlyAlertOnce: onlyAlertOnce,
       visibility: visibility,
       subText: subText,
+      dismissIsolate: dismissIsolate,
       channelBypassDnd: channelBypassDnd,
       vibrationPattern: vibrationPattern,
       timeoutAfter: timeoutAfter,
@@ -1198,6 +1466,7 @@ class NotificationsService extends FletService {
     bool onlyAlertOnce = false,
     NotificationVisibility? visibility,
     String? subText,
+    NotificationDismissedIsolate? dismissIsolate,
     bool channelBypassDnd = false,
     Int64List? vibrationPattern,
     int? timeoutAfter,
@@ -1243,6 +1512,7 @@ class NotificationsService extends FletService {
       onlyAlertOnce: onlyAlertOnce,
       visibility: visibility,
       subText: subText,
+      dismissIsolate: dismissIsolate,
       channelBypassDnd: channelBypassDnd,
       vibrationPattern: vibrationPattern,
       timeoutAfter: timeoutAfter,

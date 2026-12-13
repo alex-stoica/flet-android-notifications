@@ -13,6 +13,8 @@ import 'package:timezone/timezone.dart' as tz;
 class TestControl extends Fake implements Control {
   Future<dynamic> Function(String, dynamic)? listener;
   final events = <String>[];
+  @override
+  bool hasEventHandler(String name) => name != 'notification_posted';
   void Function(String)? beforeEvent;
 
   @override
@@ -164,7 +166,10 @@ void main() {
     await invoke('are_notifications_enabled');
     expect(control.events, hasLength(2));
     expect(jsonDecode(control.events.first)['payload'], 'launch');
-    expect(control.events.last, queued);
+    final migrated = jsonDecode(control.events.last);
+    expect(migrated['action_id'], 'stop');
+    expect(migrated['event_id'], isNotEmpty);
+    await invoke('ack_notification', {'event_id': migrated['event_id']});
     expect(
       (await SharedPreferences.getInstance()).getStringList(queueKey),
       isNull,
@@ -270,6 +275,32 @@ void main() {
     expect(calls.where((c) => c.method == 'zonedSchedule'), isEmpty);
   });
 
+  for (final accepted in [true, false]) {
+    test('background dismissal dispatch accepted=$accepted', () async {
+      const worker = MethodChannel('flet_android_background');
+      final dispatched = <MethodCall>[];
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(worker, (call) async {
+        dispatched.add(call);
+        return accepted;
+      });
+      addTearDown(() => binding.defaultBinaryMessenger.setMockMethodCallHandler(worker, null));
+      await notificationTapBackground(const NotificationResponse(
+        id: 17,
+        payload: 'example',
+        notificationResponseType: NotificationResponseType.notificationDismissed,
+      ));
+      expect(dispatched.single.method, 'dispatch_notification');
+      expect(dispatched.single.arguments['response_type'], 'notificationDismissed');
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final queued = prefs.getKeys().where((key) => key.startsWith('${queueKey}_'));
+      expect(queued.length, accepted ? 0 : 1);
+      if (!accepted) {
+        expect(jsonDecode(prefs.getString(queued.single)!)['notification_id'], 17);
+      }
+    });
+  }
+
   test('overlapping background callbacks persist separate entries', () async {
     await Future.wait(
       List.generate(
@@ -308,24 +339,21 @@ void main() {
               : {'${queueKey}_001': 'first', '${queueKey}_002': 'second'},
         );
         control.beforeEvent = (data) {
-          if (data == 'second') throw StateError('handoff failed');
+          if (jsonDecode(data)['payload'] == 'second') throw StateError('handoff failed');
         };
         service.init();
         await invoke('are_notifications_enabled');
         final prefs = await SharedPreferences.getInstance();
         await prefs.reload();
-        expect(control.events, ['first']);
-        if (legacy) {
-          expect(prefs.getStringList(queueKey), ['second']);
-        } else {
-          expect(prefs.getString('${queueKey}_001'), isNull);
-          expect(prefs.getString('${queueKey}_002'), 'second');
-        }
+        final first = jsonDecode(control.events.single);
+        expect(first['payload'], 'first');
+        expect(prefs.getKeys().where((k) => k.startsWith('${queueKey}_')), hasLength(2));
+        await invoke('ack_notification', {'event_id': first['event_id']});
         service.dispose();
         control.beforeEvent = null;
         service = NotificationsService(control: control)..init();
         await invoke('are_notifications_enabled');
-        expect(control.events, ['first', 'second']);
+        expect(control.events.map((e) => jsonDecode(e)['payload']), ['first', 'second']);
       },
     );
   }
@@ -340,7 +368,7 @@ void main() {
     };
     service.init();
     await invoke('are_notifications_enabled');
-    expect(control.events, ['queued']);
+    expect(jsonDecode(control.events.single)['payload'], 'queued');
   });
 
   test('an action arriving during replay remains queued', () async {
@@ -361,10 +389,10 @@ void main() {
     await arriving;
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
-    expect(control.events, ['first']);
+    expect(jsonDecode(control.events.single)['payload'], 'first');
     final keys = prefs.getKeys().where((key) => key.startsWith('${queueKey}_'));
-    expect(keys, hasLength(1));
-    expect(jsonDecode(prefs.getString(keys.single)!)['notification_id'], 99);
+    expect(keys, hasLength(2));
+    expect(keys.map((k) => jsonDecode(prefs.getString(k)!)['notification_id']), contains(99));
   });
 
   test('disposed controls receive no native callbacks', () async {
@@ -394,7 +422,7 @@ void main() {
     expect((await SharedPreferences.getInstance()).getString('${queueKey}_late'), 'queued');
     service = NotificationsService(control: control)..init();
     await invoke('are_notifications_enabled');
-    expect(control.events, ['queued']);
+    expect(jsonDecode(control.events.single)['payload'], 'queued');
   });
 
   test('disposing a replacement restores the surviving callback target', () async {
@@ -404,25 +432,112 @@ void main() {
     final second = NotificationsService(control: replacement)..init();
     await replacement.listener!('are_notifications_enabled', {});
     await tap(902);
+    await Future<void>.delayed(Duration.zero);
     expect(replacement.events, hasLength(1));
     expect(control.events, isEmpty);
     second.dispose();
     await tap(903);
+    await Future<void>.delayed(Duration.zero);
     expect(control.events, hasLength(1));
     expect(replacement.events, hasLength(1));
   });
 
-  test('remount does not replay the same launch notification', () async {
+  test('remount skips acknowledged launch notification', () async {
     native = (call) async => call.method == 'getNotificationAppLaunchDetails'
         ? {'notificationLaunchedApp': true, 'notificationResponse': {
             'notificationId': 904, 'notificationResponseType': 0, 'payload': 'cold-launch'}}
         : true;
     service.init();
     await invoke('are_notifications_enabled');
+    await invoke('ack_notification', {'event_id': jsonDecode(control.events.single)['event_id']});
     service.dispose();
     service = NotificationsService(control: control)..init();
     await invoke('are_notifications_enabled');
     expect(control.events, hasLength(1));
+  });
+
+  test('unacknowledged responses survive remount until ACK', () async {
+    service.init();
+    await invoke('are_notifications_enabled');
+    await tap(1002);
+    await Future<void>.delayed(Duration.zero);
+    final event = jsonDecode(control.events.single);
+    final key = '${queueKey}_${event['event_id']}';
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.containsKey(key), isTrue);
+    service.dispose();
+    service = NotificationsService(control: control)..init();
+    await invoke('are_notifications_enabled');
+    expect(control.events.last, control.events.first);
+    expect(control.events.length, 2);
+    await invoke('ack_notification', {'event_id': event['event_id']});
+    await invoke('replay_notifications');
+    expect(prefs.containsKey(key), isFalse);
+    expect(control.events.length, 2);
+  });
+
+  test('retry backs off, then stops at ACK', () async {
+    final delays = <int>[];
+    final retry = Completer<void>();
+    control.beforeEvent = (_) {
+      if (control.events.length == 2) retry.complete();
+    };
+    await runZoned(() async {
+      service.init();
+      await invoke('are_notifications_enabled');
+      await tap(1010);
+      await retry.future.timeout(const Duration(seconds: 2));
+      expect(control.events.length, 3);
+      expect(control.events.toSet(), hasLength(1));
+      final id = jsonDecode(control.events.first)['event_id'];
+      await invoke('ack_notification', {'event_id': id});
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(control.events.length, 3);
+      expect(delays, [5, 10, 20]);
+    }, zoneSpecification: ZoneSpecification(createTimer: (self, parent, zone, delay, callback) {
+      if (const [5, 10, 20].contains(delay.inSeconds)) {
+        delays.add(delay.inSeconds);
+        delay = const Duration(milliseconds: 20);
+      }
+      return parent.createTimer(zone, delay, callback);
+    }));
+  });
+
+  test('only orphan events are capped and pending taps survive', () async {
+    SharedPreferences.setMockInitialValues({
+      for (var i = 0; i < 260; i++)
+        '${queueKey}_${i.toString().padLeft(3, '0')}': jsonEncode({
+          'event_id': i.toString().padLeft(3, '0'), 'response_type': 'notificationPosted',
+        }),
+      '${queueKey}_tap': jsonEncode({'event_id': 'tap', 'payload': 'unacknowledged'}),
+    });
+    service.init();
+    await invoke('are_notifications_enabled');
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getKeys().where((k) => k.startsWith('${queueKey}_')), hasLength(257));
+    expect(prefs.containsKey('${queueKey}_000'), isFalse);
+    expect(prefs.containsKey('${queueKey}_259'), isTrue);
+    expect(prefs.containsKey('${queueKey}_tap'), isTrue);
+    expect(jsonDecode(control.events.single)['payload'], 'unacknowledged');
+  });
+
+  test('failed headless events use native ACK', () async {
+    const worker = MethodChannel('flet_android_background');
+    final calls = <MethodCall>[];
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(worker, (call) async {
+      calls.add(call);
+      if (call.method == 'pending_notifications') {
+        return [jsonEncode({'event_id': 'work-1010', 'action_id': 'done'})];
+      }
+      return true;
+    });
+    addTearDown(() => binding.defaultBinaryMessenger.setMockMethodCallHandler(worker, null));
+    service.init();
+    await invoke('are_notifications_enabled');
+    expect(jsonDecode(control.events.single)['action_id'], 'done');
+    await invoke('ack_notification', {'event_id': 'work-1010'});
+    expect(calls.last.method, 'ack_notification');
+    expect(calls.last.arguments['event_id'], 'work-1010');
   });
 
   test('dispose removes the method listener', () async {

@@ -1,0 +1,61 @@
+import asyncio
+import json
+import os
+import inspect
+from importlib import import_module
+from contextlib import asynccontextmanager
+
+from .flet_android_notifications import FletAndroidNotifications
+
+
+class _WorkerNotifications(FletAndroidNotifications):
+    async def _invoke_method(self, method_name, arguments=None, **kwargs):
+        if method_name not in {"cancel", "cancel_all", "schedule_notification", "show_notification",
+                               "get_active_notifications", "get_pending_notifications"}:
+            raise ValueError(f"Unsupported background notification method: {method_name}")
+        request = {"method": method_name, "args": arguments or {}}
+        async with self._exchange:
+            if self._broken:
+                raise ConnectionError("Notification scheduler disconnected")
+            try:
+                self._writer.write(json.dumps(request).encode() + b"\n")
+                await self._writer.drain()
+                line = await asyncio.wait_for(self._reader.readline(), timeout=30)
+                if not line:
+                    raise ConnectionError("Notification scheduler disconnected")
+                return json.loads(line)
+            except BaseException:
+                self._broken = True
+                self._writer.close()
+                raise
+
+
+@asynccontextmanager
+async def background_scheduler(event=None):
+    """Manage notifications from workers."""
+    path = os.getenv("FLET_NOTIFICATION_SOCKET") or (event or {}).get("scheduler_socket")
+    if not path:
+        raise ConnectionError("Notification scheduler unavailable")
+    client = _WorkerNotifications()
+    client._exchange = asyncio.Lock()
+    client._broken = False
+    client._reader, client._writer = await asyncio.open_unix_connection(path)
+    try:
+        yield client
+    finally:
+        if not client._broken:
+            client._writer.close()
+        await client._writer.wait_closed()
+
+
+async def render_notification(item):
+    from flet_android_background import WorkItem
+
+    module, function = item.payload["renderer"].split(":")
+    render = getattr(import_module(module), function)
+    content = render(WorkItem(item.id, item.attempt, item.payload["data"]))
+    if inspect.isawaitable(content):
+        content = await content
+    if content is not None:
+        async with background_scheduler() as client:
+            await client.show_notification(item.payload["notification_id"], **content)

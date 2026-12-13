@@ -26,7 +26,9 @@ jobs:
         run: pip install build twine
 
       - name: build package
-        run: python -m build
+        run: |
+          python -m build
+          twine check --strict dist/*
 
       - name: publish to PyPI
         env:

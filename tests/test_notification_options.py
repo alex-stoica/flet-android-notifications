@@ -1,13 +1,14 @@
 import asyncio
+import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "flet_android_notifications/src"))
-from flet_android_notifications import FletAndroidNotifications, NotificationError
+from flet_android_notifications import FletAndroidNotifications, NotificationError, background_scheduler
 
 
 METHODS = [
@@ -46,3 +47,58 @@ def test_native_errors_propagate(method, extra):
     with patch.object(FletAndroidNotifications, "_invoke_method", new_callable=AsyncMock, return_value="error:unavailable"):
         with pytest.raises(NotificationError, match="unavailable"):
             asyncio.run(getattr(FletAndroidNotifications(), method)(7, "Title", "Body", **extra))
+
+
+@pytest.mark.parametrize("method,extra", METHODS)
+@pytest.mark.parametrize("mode", [None, "foreground", "background", "invalid"])
+def test_dismissal_modes(method, extra, mode):
+    with patch.object(FletAndroidNotifications, "_invoke_method", new_callable=AsyncMock) as invoke:
+        action = getattr(FletAndroidNotifications(), method)(7, "Title", "Body", **extra, dismiss_mode=mode)
+        if mode == "invalid":
+            with pytest.raises(ValueError):
+                asyncio.run(action)
+            invoke.assert_not_awaited()
+        else:
+            asyncio.run(action)
+            arguments = invoke.call_args.kwargs["arguments"]
+            assert ("dismiss_mode" in arguments) == (mode is not None)
+            assert arguments.get("dismiss_mode") == mode
+
+
+def test_register_action_generator():
+    from types import SimpleNamespace
+
+    register = AsyncMock()
+    plugin = SimpleNamespace(ForegroundService=lambda: SimpleNamespace(configure_notification_work=register))
+    with patch.dict(sys.modules, {"flet_android_background": plugin}):
+        asyncio.run(FletAndroidNotifications().set_background_handler(
+            "jobs:handle", action_ids=iter(["done", "snooze"]), dismissals=True))
+    register.assert_awaited_once_with("jobs:handle", ("done", "snooze"), True)
+
+
+def test_worker_scheduler_forwards_calls_and_closes_on_disconnect():
+    reader = AsyncMock()
+    reader.readline.side_effect = [b'"ok"\n', b'"error:denied"\n', b'']
+    writer = Mock(drain=AsyncMock(), wait_closed=AsyncMock())
+    connect = AsyncMock(return_value=(reader, writer))
+
+    async def run():
+        async with background_scheduler({"scheduler_socket": "private.sock"}) as client:
+            assert await client.cancel(7) == "ok"
+            with pytest.raises(NotificationError, match="denied"):
+                await client.cancel_all()
+            with pytest.raises(ValueError):
+                await client.request_permissions()
+            await client.cancel(8)
+
+    with patch.object(asyncio, "open_unix_connection", connect, create=True):
+        with pytest.raises(ConnectionError, match="disconnected"):
+            asyncio.run(run())
+    connect.assert_awaited_once_with("private.sock")
+    assert [json.loads(call.args[0]) for call in writer.write.call_args_list] == [
+        {"method": "cancel", "args": {"id": 7}},
+        {"method": "cancel_all", "args": {}},
+        {"method": "cancel", "args": {"id": 8}},
+    ]
+    writer.close.assert_called_once()
+    writer.wait_closed.assert_awaited_once()

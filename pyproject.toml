@@ -4,8 +4,9 @@ version = "0.1.0"
 description = "Demo app for flet-android-notifications"
 requires-python = ">=3.11"
 dependencies = [
-    "flet>=0.82.0",
-    "flet-android-notifications",
+    "flet==1.1.4",
+    "flet-android-notifications>=0.13.0",
+    "msgpack>=1.2.4,<2",
 ]
 
 [tool.flet.android.permission]
@@ -26,6 +27,10 @@ exclude = [
     ".claude",
     "docs",
     "insights",
+    "DETAILS.md",
+    "ROADMAP.md",
+    "TEST_FEEDBACK.md",
+    "TO_TEST.md",
     "tests",
     "test_resources",
     "example",

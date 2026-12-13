@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        flet: ["0.82.0", "0.85.2", "latest"]
+        flet: ["1.1.2", "latest"]
     steps:
       - uses: actions/checkout@v6
 

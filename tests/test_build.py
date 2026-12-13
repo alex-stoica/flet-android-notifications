@@ -1,3 +1,4 @@
+import hashlib
 import sys
 import io
 import zipfile
@@ -120,6 +121,7 @@ def test_dart_copy_excludes_tests_and_generated_files(project, monkeypatch):
 
 @pytest.mark.parametrize("modern", [False, True])
 def test_rebuild_passes_runtime_paths_without_requiring_modern_layout(project, monkeypatch, modern):
+    (project / "pyproject.toml").write_text('[project]\nversion = "0.1.0"\n[tool.flet]\nbuild_number = 7\n')
     (project / "build/site-packages").mkdir(parents=True)
     if modern:
         (project / "build/python-app").mkdir()
@@ -128,12 +130,25 @@ def test_rebuild_passes_runtime_paths_without_requiring_modern_layout(project, m
     monkeypatch.delenv("SERIOUS_PYTHON_VERSION", raising=False)
     monkeypatch.setattr(build, "_find_flutter", lambda: Path("flutter"))
     calls = []
-    monkeypatch.setattr(build, "run", lambda *args, **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(build, "run", lambda cmd, **kwargs: calls.append((cmd, kwargs["env"])))
     build.step_flutter_build()
-    env = calls[0]["env"]
+    cmd, env = calls[0]
+    assert cmd[-4:] == ["--build-name", "0.1.0", "--build-number", "7"]
     assert env["SERIOUS_PYTHON_SITE_PACKAGES"] == str(project / "build/site-packages")
     assert env.get("SERIOUS_PYTHON_APP") == (str(project / "build/python-app") if modern else None)
     assert env.get("SERIOUS_PYTHON_VERSION") == ("3.14" if modern else None)
+
+
+def test_demo_output_uses_final_patched_apk(project):
+    source = build.BUILD_FLUTTER / "build/app/outputs/flutter-apk/app-release.apk"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"patched")
+    output = project / "build/apk/flet-android-notifications-demo.apk"
+    output.parent.mkdir(parents=True)
+    output.write_bytes(b"initial")
+    build.copy_demo_apk()
+    assert output.read_bytes() == source.read_bytes()
+    assert output.with_suffix(".apk.sha1").read_text() == hashlib.sha1(b"patched").hexdigest()
 
 
 def test_install_preserves_data_and_does_not_launch_after_failure(project, monkeypatch):

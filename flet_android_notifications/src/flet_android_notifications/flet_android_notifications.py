@@ -1,6 +1,7 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import json
+import logging
 import flet as ft
 from typing import Optional, Union
 
@@ -422,9 +423,92 @@ def _normalize_actions(actions: Optional[list[NotificationActionLike]]) -> list[
     return [_normalize_action(action) for action in actions or []]
 
 
+def _dismiss_options(mode):
+    if mode is None:
+        return {}
+    _validate_enum(mode, {"foreground", "background"}, "dismiss_mode")
+    return {"dismiss_mode": mode}
+
+
 @ft.control("flet_android_notifications")
 class FletAndroidNotifications(ft.Service):
     on_notification_tap: Optional[ft.ControlEventHandler["FletAndroidNotifications"]] = None
+
+    on_notification_dismissed: Optional[ft.ControlEventHandler["FletAndroidNotifications"]] = None
+
+    on_notification_posted: Optional[ft.ControlEventHandler["FletAndroidNotifications"]] = None
+
+    async def _trigger_event(self, event_name, event_data, e=None):
+        dispatch = super()._trigger_event
+        if event_name not in ("notification_tap", "notification_dismissed", "notification_posted"):
+            return await dispatch(event_name, event_data, e)
+        try:
+            delivery = json.loads(event_data).get("event_id")
+        except (TypeError, ValueError, AttributeError):
+            delivery = None
+        if not delivery or not callable(getattr(self, f"on_{event_name}", None)):
+            return await dispatch(event_name, event_data, e)
+        running = self.__dict__.setdefault("_delivering", set())
+        if delivery in running:
+            return
+        running.add(delivery)
+        try:
+            await dispatch(event_name, event_data, e)
+            await self.ack_notification(delivery)
+        except Exception:
+            logging.getLogger(__name__).exception("Unacknowledged notification %s", delivery)
+        finally:
+            running.discard(delivery)
+
+    async def ack_notification(self, event_id: str):
+        return self._check_error(await self._invoke_method(
+            method_name="ack_notification", arguments={"event_id": event_id}))
+
+    async def replay_notifications(self):
+        return self._check_error(await self._invoke_method(method_name="replay_notifications"))
+
+    async def schedule_dynamic(self, notification_id, renderer, payload=None, *, delay_seconds=0,
+                               unique_name=None, calendar=None, **options):
+        from flet_android_background import ForegroundService
+        from flet_android_background.jobs import handler_name
+        from .background_scheduler import render_notification
+
+        if type(notification_id) is not int or not -(2**31) <= notification_id < 2**31:
+            raise ValueError("Invalid notification ID")
+        if payload is not None and not isinstance(payload, dict):
+            raise TypeError("payload must be a dictionary")
+        data = dict(notification_id=notification_id, renderer=handler_name(renderer), data=payload or {})
+        self._check_error(await self._invoke_method(method_name="worker_bridge"))
+        service = ForegroundService()
+        if calendar is not None:
+            if delay_seconds or not unique_name:
+                raise ValueError("Calendar jobs require unique_name and no delay")
+            return await service.schedule_calendar(unique_name, render_notification, data, **calendar, **options)
+        return await service.enqueue_work(render_notification, data, delay_seconds=delay_seconds,
+                                          unique_name=unique_name, **options)
+
+    async def set_background_handler(self, handler, *, action_ids=(), dismissals=False):
+        """Run registered notification actions in a packaged Android Python worker."""
+        from flet_android_background import ForegroundService
+
+        if isinstance(action_ids, str):
+            raise ValueError("action_ids must be an iterable of IDs")
+        action_ids = tuple(action_ids)
+        if any(not isinstance(i, str) or not i for i in action_ids):
+            raise ValueError("action_ids must contain nonempty action IDs")
+        if not isinstance(dismissals, bool):
+            raise TypeError("dismissals must be a bool")
+        await ForegroundService().configure_notification_work(handler, action_ids, dismissals)
+
+    async def enable_background_scheduling(self, action_ids):
+        """Allow these action workers to rebuild Android alarms."""
+        import os
+        from pathlib import Path
+
+        path = str(Path(os.environ["FLET_APP_STORAGE_DATA"]) / ".notification-scheduler")
+        result = await self._invoke_method(method_name="enable_background_scheduling",
+                                           arguments={"path": path, "actions": list(action_ids)})
+        return self._check_error(result)
 
     def _check_error(self, result):
         """Check if Dart returned an error and raise if so."""
@@ -466,6 +550,7 @@ class FletAndroidNotifications(ft.Service):
         only_alert_once: bool = False,
         visibility: Optional[str] = None,
         sub_text: Optional[str] = None,
+        dismiss_mode: Optional[str] = None,
         channel_bypass_dnd: bool = False,
         vibration_pattern: Optional[list[int]] = None,
         timeout_after: Optional[int] = None,
@@ -513,6 +598,7 @@ class FletAndroidNotifications(ft.Service):
                 "only_alert_once": only_alert_once,
                 "visibility": visibility,
                 "sub_text": sub_text,
+                **_dismiss_options(dismiss_mode),
                 "channel_bypass_dnd": channel_bypass_dnd,
                 "vibration_pattern": vibration_pattern,
                 "timeout_after": timeout_after,
@@ -560,6 +646,7 @@ class FletAndroidNotifications(ft.Service):
         only_alert_once: bool = False,
         visibility: Optional[str] = None,
         sub_text: Optional[str] = None,
+        dismiss_mode: Optional[str] = None,
         channel_bypass_dnd: bool = False,
         vibration_pattern: Optional[list[int]] = None,
         timeout_after: Optional[int] = None,
@@ -621,6 +708,7 @@ class FletAndroidNotifications(ft.Service):
                 "only_alert_once": only_alert_once,
                 "visibility": visibility,
                 "sub_text": sub_text,
+                **_dismiss_options(dismiss_mode),
                 "channel_bypass_dnd": channel_bypass_dnd,
                 "vibration_pattern": vibration_pattern,
                 "timeout_after": timeout_after,
@@ -666,6 +754,7 @@ class FletAndroidNotifications(ft.Service):
         only_alert_once: bool = False,
         visibility: Optional[str] = None,
         sub_text: Optional[str] = None,
+        dismiss_mode: Optional[str] = None,
         channel_bypass_dnd: bool = False,
         vibration_pattern: Optional[list[int]] = None,
         timeout_after: Optional[int] = None,
@@ -716,6 +805,7 @@ class FletAndroidNotifications(ft.Service):
                 "only_alert_once": only_alert_once,
                 "visibility": visibility,
                 "sub_text": sub_text,
+                **_dismiss_options(dismiss_mode),
                 "channel_bypass_dnd": channel_bypass_dnd,
                 "vibration_pattern": vibration_pattern,
                 "timeout_after": timeout_after,
@@ -760,6 +850,7 @@ class FletAndroidNotifications(ft.Service):
         only_alert_once: bool = False,
         visibility: Optional[str] = None,
         sub_text: Optional[str] = None,
+        dismiss_mode: Optional[str] = None,
         channel_bypass_dnd: bool = False,
         vibration_pattern: Optional[list[int]] = None,
         timeout_after: Optional[int] = None,
@@ -809,6 +900,7 @@ class FletAndroidNotifications(ft.Service):
                 "only_alert_once": only_alert_once,
                 "visibility": visibility,
                 "sub_text": sub_text,
+                **_dismiss_options(dismiss_mode),
                 "channel_bypass_dnd": channel_bypass_dnd,
                 "vibration_pattern": vibration_pattern,
                 "timeout_after": timeout_after,
@@ -857,6 +949,7 @@ class FletAndroidNotifications(ft.Service):
         only_alert_once: bool = False,
         visibility: Optional[str] = None,
         sub_text: Optional[str] = None,
+        dismiss_mode: Optional[str] = None,
         channel_bypass_dnd: bool = False,
         vibration_pattern: Optional[list[int]] = None,
         timeout_after: Optional[int] = None,
@@ -915,6 +1008,7 @@ class FletAndroidNotifications(ft.Service):
                 "only_alert_once": only_alert_once,
                 "visibility": visibility,
                 "sub_text": sub_text,
+                **_dismiss_options(dismiss_mode),
                 "channel_bypass_dnd": channel_bypass_dnd,
                 "vibration_pattern": vibration_pattern,
                 "timeout_after": timeout_after,

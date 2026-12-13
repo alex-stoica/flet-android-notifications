@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -310,7 +311,13 @@ def step_flutter_build():
         env["SERIOUS_PYTHON_VERSION"] = python_version.read_text().strip()
     print(f"  SERIOUS_PYTHON_SITE_PACKAGES={site_packages}")
 
-    run([str(_find_flutter()), "build", "apk", "--release"], cwd=str(BUILD_FLUTTER), env=env)
+    with (ROOT / "pyproject.toml").open("rb") as manifest:
+        project = tomllib.load(manifest)
+    args = [str(_find_flutter()), "build", "apk", "--release", "--build-name", project["project"]["version"]]
+    build_number = project.get("tool", {}).get("flet", {}).get("build_number")
+    if build_number is not None:
+        args.extend(["--build-number", str(build_number)])
+    run(args, cwd=str(BUILD_FLUTTER), env=env)
 
 
 def step_install():
@@ -327,6 +334,17 @@ def step_install():
     # launch
     run(["adb", "shell", "monkey", "-p", PACKAGE_ID, "-c", "android.intent.category.LAUNCHER", "1"])
     print("  launched app")
+
+
+def copy_demo_apk():
+    source = BUILD_FLUTTER / "build/app/outputs/flutter-apk/app-release.apk"
+    target = ROOT / "build/apk/flet-android-notifications-demo.apk"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, target)
+    with target.open("rb") as apk:
+        digest = hashlib.file_digest(apk, "sha1").hexdigest()
+    target.with_suffix(".apk.sha1").write_text(digest, encoding="ascii")
+    print(f"  Demo APK: {target}")
 
 
 def main():
@@ -348,6 +366,7 @@ def main():
     step_copy_test_resources()
     step_copy_dart_source()
     step_flutter_build()
+    copy_demo_apk()
 
     if not args.skip_install:
         step_install()

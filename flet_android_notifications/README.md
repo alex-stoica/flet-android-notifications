@@ -1,14 +1,11 @@
 # flet-android-notifications
 
-Native Android notifications for Flet: scheduling, action buttons, inline replies,
-progress, styles, and foreground notifications.
+> 🔴 **Maintenance mode starts in March 2027.** Flet now publishes [flet-notifications](https://pypi.org/project/flet-notifications/).
 
-```bash
-pip install flet-android-notifications
-```
+Android APKs · Python 3.11+ · Flet `>=1.1.2,<2`
 
-Requires Python 3.11+, Flet 0.82+, and an Android APK.
-Since 0.12.0, the manifest patcher requires explicit foreground-service options;
-existing service declarations remain unchanged when options are omitted.
+`pip install flet-android-notifications`
 
-[Setup and examples](https://github.com/alex-stoica/flet-android-notifications#readme).
+Schedule styled alerts with actions, inline replies and progress. Since 0.12.0, patcher defaults preserve foreground services. Configure new ones explicitly.
+
+[Setup and examples](https://github.com/alex-stoica/flet-android-notifications#readme)

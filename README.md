@@ -1,7 +1,11 @@
 # flet-android-notifications
 
-Android notifications for Flet: actions, scheduling, progress, styles, and timers.
-Backed by `flutter_local_notifications`.
+> [!CAUTION]
+> **Maintenance mode starts in March 2027.** Flet now offers the official
+> [flet-notifications](https://pypi.org/project/flet-notifications/) package.
+> We recommend it for new projects.
+
+Android actions, scheduling, progress, styles and timers via `flutter_local_notifications`.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/alex-stoica/flet-android-notifications/master/docs/screenshots/style-showcase.png" width="45%" alt="Demo notifications: actions, progress, BigText, large icon, BigPicture" />
@@ -21,7 +25,7 @@ In your app's `pyproject.toml`:
 
 ```toml
 [project]
-dependencies = ["flet>=0.82.0", "flet-android-notifications"]
+dependencies = ["flet>=1.1.2,<2", "flet-android-notifications"]
 
 [tool.flet.android.permission]
 "android.permission.POST_NOTIFICATIONS" = true
@@ -48,13 +52,13 @@ def main(page: ft.Page):
 ft.run(main)
 ```
 
-Instantiate the service once; don't add it to `page.overlay` or `page.controls`.
+Keep one service outside `page.overlay` and `page.controls`.
 
 Build an APK; desktop preview cannot send notifications.
 
 ### Build and install
 
-Requires Python 3.11+, Flet 0.82+, Android API 24+, compile SDK 36+, and Java 17.
+Python 3.11+, Flet >=1.1.2,<2, Android API 24+, compile SDK 36+, Java 17.
 
 ```bash
 # Generate and package.
@@ -90,16 +94,18 @@ def on_tap(e):
 notifications = FletAndroidNotifications(on_notification_tap=on_tap)
 ```
 
-`action_id` is `""` when the body is tapped (not an action button). Inline reply text is returned as `data["input"]`.
+`action_id=""` identifies body taps. Inline replies supply `data["input"]`.
 
-Register the handler when creating the service. Queued background taps replay at
-initialization; delivery is best-effort and interrupted replay can repeat an event.
+Register at creation. Await writes before returning. Successful callbacks acknowledge events.
+Deduplicate retries by `event_id`.
+For headless actions, swipes and dynamic content, install `flet-android-notifications[background]` and define `jobs.handle(item)`.
 
 ### Action buttons and inline replies
 
 ```python
 from flet_android_notifications import NotificationAction, NotificationActionInput
 
+await notifications.set_background_handler("jobs:handle", action_ids=["archive"], dismissals=True)
 await notifications.show_notification(
     notification_id=10,
     title="Message",
@@ -112,17 +118,13 @@ await notifications.show_notification(
             allow_generated_replies=True,
             inputs=[NotificationActionInput(label="Type a reply")],
         ),
-        NotificationAction(
-            "archive",
-            "Archive",
-            semantic_action="archive",
-            shows_user_interface=False,
-        ),
+        NotificationAction("archive", "Archive", semantic_action="archive", shows_user_interface=False),
     ],
+    dismiss_mode="background",
 )
 ```
 
-Existing dict actions still work. `NotificationAction` additionally supports `title_color`, `icon`, `icon_type`, `contextual`, `allow_generated_replies`, `inputs`, `semantic_action`, and `invisible`. Android requires contextual actions to include a valid icon. Visual rendering of some action details is OEM-dependent, so verify on target devices.
+Dicts also accept these fields, `title_color`, `icon`, `icon_type`, `contextual`, and `invisible`. Contextual actions require icons. Check appearance per device. Workers read `item.payload`. Live swipes use `dismiss_mode="foreground"` and `on_notification_dismissed`.
 
 ---
 
@@ -194,11 +196,8 @@ await notifications.stop_foreground_service()
 | `uses_chronometer` | `bool` | `False` | Show a live elapsed-time counter in place of the timestamp |
 | `chronometer_count_down` | `bool` | `False` | With `uses_chronometer=True`, count down toward a future `when` |
 
-The timer options above are available starting in **0.11.0**; their defaults
-preserve existing timestamp behavior. They expose native functionality already
-provided by `flutter_local_notifications`, without a fork or custom layout.
-
-All other notification parameters (channel, appearance, behavior, etc.) are the same as `show_notification`.
+Since **0.11.0**, native `flutter_local_notifications` timers preserve timestamp
+defaults without custom layouts or forks. Other options match `show_notification`.
 
 **Important:**
 
@@ -217,10 +216,9 @@ omitted options preserve existing services.
 
 ### Dismissal on Android 14+
 
-`ongoing=True` does **not** guarantee a non-dismissible notification, including
-foreground-service notifications. Android 14+ allows individual dismissal while
-unlocked; ongoing notifications still resist "Clear all" and lock-screen dismissal.
-Exceptions include media and call-style notifications
+Android 14+ lets unlocked users swipe away ongoing notifications, including
+foreground services. Media and call styles are exempt. `ongoing=True` still
+prevents lock-screen dismissal and "Clear all".
 ([Android behavior changes](https://developer.android.com/about/versions/14/behavior-changes-all#non-dismissable-notifications)).
 
 ## Styles
@@ -350,7 +348,7 @@ Python app → FletAndroidNotifications (ft.Service)
       → flutter_local_notifications plugin → Android NotificationManager
 ```
 
-The extension ships as a Python package with a `flutter/` directory containing the Dart code. `flet build apk` discovers it in site-packages and includes it as a Flutter path dependency.
+`flet build apk` adds the installed package's `flutter/` Dart sources as a path dependency.
 
 ## Building this repo's demo
 
