@@ -7,12 +7,13 @@
 Android actions, scheduling, progress, styles and timers via `flutter_local_notifications`.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/alex-stoica/flet-android-notifications/master/docs/screenshots/style-showcase.png" width="45%" alt="Demo notifications: actions, progress, BigText, large icon, BigPicture" />
-  &nbsp;
-  <img src="https://raw.githubusercontent.com/alex-stoica/flet-android-notifications/master/docs/screenshots/colorized-foreground-service.png" width="45%" alt="Foreground service with red colorized background on Samsung OneUI, plus secret/sub-text/vibration variants" />
+  <img src="docs/screenshots/focus-timer.png" width="370" alt="Colorized foreground countdown">
+  <img src="docs/screenshots/task-actions.png" width="370" alt="Task with three actions"><br>
+  <img src="docs/screenshots/inline-reply.png" width="370" alt="Team chat with inline reply">
+  <img src="docs/screenshots/photo-backup.png" width="370" alt="Photo backup at 65%">
 </p>
 
-*Samsung One UI. Appearance varies by device.*
+*Samsung One UI. Layout varies by device.*
 
 ## Install
 
@@ -77,7 +78,7 @@ Fix all errors except missing desugaring before patching. Repatch after regenera
 
 [More examples](https://github.com/alex-stoica/flet-android-notifications/tree/master/examples).
 
-For the demo, `uv sync` uses this checkout. Update the ignored lockfile with
+Demo `uv sync` uses this checkout. Refresh the ignored lockfile with
 `uv lock --upgrade-package flet`. With compatible Flutter on `PATH`,
 `uv run --with flet-cli python build.py` builds, patches and installs.
 
@@ -95,8 +96,7 @@ notifications = FletAndroidNotifications(on_notification_tap=on_tap)
 `action_id=""` identifies body taps. Inline replies supply `data["input"]`.
 
 Register callbacks at creation. Await writes before returning to acknowledge delivery.
-Deduplicate by `event_id`. While the app is running, retries start after 5, 10 and 20 seconds.
-The delay doubles up to five minutes between attempts. Retries stop on acknowledgment.
+Deduplicate by `event_id`. While the app runs, retries start at 5 seconds and double to 5 minutes until acknowledged.
 For headless actions, swipes and dynamic content, install `flet-android-notifications[background]` and define `jobs.handle(item)`.
 
 ### Action buttons and inline replies
@@ -333,7 +333,7 @@ Python app → FletAndroidNotifications (ft.Service)
 ```
 
 `flet build apk` adds `flutter/` as a path dependency. Android routes worker and app
-schedules through the main process so a later write cannot restore a stale list of alarms.
+schedules through the main process to prevent stale writes from restoring alarms.
 `on_notification_posted` uses events instead of polling.
 
 ## Building this repo's demo

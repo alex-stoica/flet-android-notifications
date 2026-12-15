@@ -106,16 +106,18 @@ class NotificationsService extends FletService with _NotificationMethods {
   Completer<bool>? _initCompleter;
   bool _launchResponseReplayed = false;
   static ReceivePort? _port;
-  final _pending = <String, int>{};
+  Timer? _launchRetry;
+  int _launchFailures = 0;
   static const _worker = MethodChannel('flet_android_background');
   static const _outcomes = MethodChannel('flet_android_background/outcomes');
   bool _workerAvailable = false;
-  final _retries = <String, Timer>{};
-  final _observed = <int, String>{};
+  static final _retries = <String, Timer>{};
+  static final _observed = <int, String>{};
   AppLifecycleListener? _lifecycle;
   static Timer? _refresh;
   static bool _watching = false;
-  bool _observeAgain = false;
+  static bool _observeAgain = false;
+  static bool _checking = false;
 
   static void _queueObservation() {
     if (!_watching || _refresh != null) return;
@@ -141,7 +143,6 @@ class NotificationsService extends FletService with _NotificationMethods {
       debugPrint('Notification observation failed: $error');
     }
   }
-  bool _checking = false;
 
   void _wake() {
     if (_initCompleter?.isCompleted != true) {
@@ -151,7 +152,7 @@ class NotificationsService extends FletService with _NotificationMethods {
       return;
     }
     _replayPending = _replayPending.then((_) async {
-      if (_active) await _replayBackgroundNotificationResponses();
+      if (_active) await _replayResponses();
     }).catchError((Object error) {
       debugPrint('Notification replay failed: $error');
     });
@@ -177,7 +178,7 @@ class NotificationsService extends FletService with _NotificationMethods {
         if (_observed[n.id] == fingerprint) continue;
         final encoded = await _persist(event);
         _observed[n.id!] = fingerprint;
-        if (_services.contains(this)) _emitEncoded(encoded);
+        _emitEncoded(encoded);
       }
     } catch (error) {
       debugPrint('Notification observation failed: $error');
@@ -223,13 +224,17 @@ class NotificationsService extends FletService with _NotificationMethods {
     _lifecycle?.dispose();
     _lifecycle = null;
     _syncObserver();
-    _resetRetries();
+    _launchRetry?.cancel();
     if (_services.isEmpty) {
+      _resetRetries();
       _bridge.setMethodCallHandler(null);
       _outcomes.setMethodCallHandler(null);
       IsolateNameServer.removePortNameMapping(_portName);
       _port?.close();
       _port = null;
+    } else {
+      if (!_launchResponseReplayed) _services.last._wake();
+      _queueObservation();
     }
     control.removeInvokeMethodListener(_onMethod);
     super.dispose();
@@ -280,16 +285,9 @@ class NotificationsService extends FletService with _NotificationMethods {
           _queueObservation();
         }
         _replayPending = _replayPending.then((_) async {
-          for (final replay in [
-            _replayLaunchNotificationResponse,
-            _replayBackgroundNotificationResponses,
-          ]) {
-            try {
-              if (_active) await replay();
-            } catch (e) {
-              debugPrint('Notification response replay failed: $e');
-            }
-          }
+          if (_active) await _replayResponses();
+        }).catchError((Object error) {
+          debugPrint('Notification response replay failed: $error');
         });
         await _replayPending;
       }
@@ -312,54 +310,47 @@ class NotificationsService extends FletService with _NotificationMethods {
     }
   }
 
-  void _resetRetries() {
+  static void _resetRetries() {
     for (final timer in _retries.values) {
       timer.cancel();
     }
     _retries.clear();
-    _pending.clear();
   }
 
-  void _deliver(String id, String event, String encoded) {
-    final attempt = (_pending[id] ?? 0) + 1;
-    _pending[id] = attempt;
+  static Duration _backoff(int attempt) =>
+      Duration(seconds: attempt >= 7 ? 300 : 5 << (attempt - 1));
+
+  void _deliver(String id, String event, String encoded, [int attempt = 1]) {
     _retry(id, event, encoded, attempt);
     control.triggerEvent(event, encoded);
   }
 
-  void _retry(String id, String event, String encoded, int attempt) {
-    final seconds = attempt >= 7 ? 300 : 5 << (attempt - 1);
-    _retries[id] = Timer(Duration(seconds: seconds), () async {
-      if (!_services.contains(this) || _pending[id] != attempt) return;
+  static void _retry(String id, String event, String encoded, int attempt) {
+    late final Timer timer;
+    timer = Timer(_backoff(attempt), () async {
       try {
         if (!id.startsWith('work-')) {
           final prefs = await SharedPreferences.getInstance();
           await prefs.reload();
+          if (_retries[id] != timer) return;
           if (!prefs.containsKey('$_backgroundResponsePrefix$id')) {
-            _pending.remove(id);
             _retries.remove(id);
             return;
           }
         }
-        if (!_services.contains(this) || _pending[id] != attempt) return;
+        if (_retries[id] != timer) return;
         final target = _recipient(event);
         if (target == null) {
-          _pending.remove(id);
           _retries.remove(id);
           return;
         }
-        if (target != this) {
-          _pending.remove(id);
-          _retries.remove(id);
-        }
-        target._deliver(id, event, encoded);
+        target._deliver(id, event, encoded, attempt + 1);
       } catch (error) {
-        if (_services.contains(this) && _pending[id] == attempt) {
-          _retry(id, event, encoded, attempt);
-        }
+        if (_retries[id] == timer) _retry(id, event, encoded, attempt + 1);
         debugPrint('Notification retry failed: $error');
       }
     });
+    _retries[id] = timer;
   }
 
   static Map<String, dynamic> _decode(String encoded) {
@@ -382,7 +373,7 @@ class NotificationsService extends FletService with _NotificationMethods {
     final data = _decode(encoded);
     final id = data['event_id'] as String;
     final event = _event(data);
-    if (_services.any((s) => s._pending.containsKey(id))) return;
+    if (_retries.containsKey(id)) return;
     _recipient(event)?._deliver(id, event, encoded);
   }
 
@@ -395,10 +386,7 @@ class NotificationsService extends FletService with _NotificationMethods {
           ? await _worker.invokeMethod<bool>('ack_notification', {'event_id': id})
           : await prefs.remove('$_backgroundResponsePrefix$id');
       if (saved != true) return 'error:ACK failed';
-      for (final service in _services) {
-        service._retries.remove(id)?.cancel();
-        service._pending.remove(id);
-      }
+      _retries.remove(id)?.cancel();
       return 'ok';
     }
     if (name == 'replay_notifications') {
@@ -406,7 +394,7 @@ class NotificationsService extends FletService with _NotificationMethods {
       final replay = _replayPending.then((_) async {
         if (_services.isEmpty) return;
         _resetRetries();
-        await _services.last._replayBackgroundNotificationResponses();
+        await _services.last._replayResponses();
       });
       _replayPending = replay.catchError((Object error) {
         debugPrint('Notification replay failed: $error');
@@ -425,8 +413,8 @@ class NotificationsService extends FletService with _NotificationMethods {
     final result = await super._onMethod(name, args);
     if (result == 'ok') {
       final observer = _recipient('notification_posted');
-      if (name == 'cancel') observer?._observed.remove(args['id']);
-      if (name == 'cancel_all') observer?._observed.clear();
+      if (name == 'cancel') _observed.remove(args['id']);
+      if (name == 'cancel_all') _observed.clear();
       if (name == 'show_notification' || name == 'start_foreground_service') {
         await observer?._observe();
       }
@@ -434,20 +422,33 @@ class NotificationsService extends FletService with _NotificationMethods {
     return result;
   }
 
-  Future<void> _replayLaunchNotificationResponse() async {
-    if (_launchResponseReplayed) return;
-    _launchResponseReplayed = true;
-
-    final details = await _plugin.getNotificationAppLaunchDetails();
-    if (!_active || details == null || !details.didNotificationLaunchApp) return;
-
-    final response = details.notificationResponse;
-    if (response != null) {
-      final encoded = _notificationResponseToJson(response);
-      if (_lastLaunchResponse == encoded) return;
-      await _emitNotificationResponse(response);
-      _lastLaunchResponse = encoded;
+  Future<void> _replayResponses() async {
+    Object? launchError;
+    if (!_launchResponseReplayed) {
+      _launchRetry?.cancel();
+      try {
+        final details = await _plugin.getNotificationAppLaunchDetails();
+        if (!_active) return;
+        final response = details?.notificationResponse;
+        if (details?.didNotificationLaunchApp == true && response != null) {
+          final encoded = _notificationResponseToJson(response);
+          if (_lastLaunchResponse != encoded) {
+            await _emitNotificationResponse(response);
+            _lastLaunchResponse = encoded;
+          }
+        }
+        _launchResponseReplayed = true;
+      } catch (error) {
+        launchError = error;
+        if (_active) {
+          _launchRetry = Timer(_backoff(++_launchFailures), () {
+            if (_active) _wake();
+          });
+        }
+      }
     }
+    if (_active) await _replayBackgroundNotificationResponses();
+    if (launchError != null) throw launchError;
   }
 
   Future<void> _replayBackgroundNotificationResponses() async {
@@ -498,7 +499,7 @@ class NotificationsService extends FletService with _NotificationMethods {
         encoded = jsonEncode({...data, 'event_id': id});
         if (!await prefs.setString(key, encoded)) throw StateError('Cannot identify response');
       }
-      if (_recipient(_event(data)) == null && !_services.any((s) => s._pending.containsKey(id))) {
+      if (_recipient(_event(data)) == null && !_retries.containsKey(id)) {
         unrouted.add(key);
       } else if (_active) {
         _emitEncoded(encoded);

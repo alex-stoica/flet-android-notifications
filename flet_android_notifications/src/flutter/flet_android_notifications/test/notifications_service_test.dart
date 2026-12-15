@@ -382,6 +382,125 @@ void main() {
     expect(jsonDecode(control.events.single)['payload'], 'queued');
   });
 
+  test('failed launch reads retry until persisted, without blocking the queue', () async {
+    SharedPreferences.setMockInitialValues({'${queueKey}_late': 'queued'});
+    var attempts = 0;
+    native = (call) async {
+      if (call.method != 'getNotificationAppLaunchDetails') return true;
+      if (++attempts < 3) throw PlatformException(code: 'transient');
+      return {
+        'notificationLaunchedApp': true,
+        'notificationResponse': {
+          'notificationId': 905, 'notificationResponseType': 0, 'payload': 'retry-launch',
+        },
+      };
+    };
+    service.init();
+    await invoke('are_notifications_enabled');
+    expect(jsonDecode(control.events.single)['payload'], 'queued');
+    await invoke('ack_notification', {'event_id': jsonDecode(control.events.single)['event_id']});
+    expect(await invoke('replay_notifications'), startsWith('error:'));
+    expect(await invoke('replay_notifications'), 'ok');
+    expect(jsonDecode(control.events.last)['payload'], 'retry-launch');
+    await invoke('ack_notification', {'event_id': jsonDecode(control.events.last)['event_id']});
+    await invoke('replay_notifications');
+    expect(attempts, 3);
+    expect(control.events, hasLength(2));
+  });
+
+  test('launch retry also works without explicit replay', () async {
+    var attempts = 0;
+    final received = Completer<void>();
+    control.beforeEvent = (_) => received.complete();
+    native = (call) async {
+      if (call.method != 'getNotificationAppLaunchDetails') return true;
+      if (++attempts == 1) throw PlatformException(code: 'transient');
+      return {
+        'notificationLaunchedApp': true,
+        'notificationResponse': {
+          'notificationId': 906, 'notificationResponseType': 0, 'payload': 'auto-launch',
+        },
+      };
+    };
+    await runZoned(() async {
+      service.init();
+      await received.future.timeout(const Duration(seconds: 2));
+      await invoke('ack_notification', {'event_id': jsonDecode(control.events.single)['event_id']});
+      expect(attempts, 2);
+    }, zoneSpecification: ZoneSpecification(createTimer: (self, parent, zone, delay, callback) {
+      if (delay.inSeconds == 5) delay = const Duration(milliseconds: 40);
+      return parent.createTimer(zone, delay, callback);
+    }));
+  });
+
+  test('survivor inherits unacknowledged taps and stops at ACK', () async {
+    final received = Completer<void>();
+    control.beforeEvent = (_) => received.complete();
+    final delays = <int>[];
+    await runZoned(() async {
+      service.init();
+      await invoke('are_notifications_enabled');
+      final replacement = TestControl();
+      final second = NotificationsService(control: replacement)..init();
+      await replacement.listener!('are_notifications_enabled', {});
+      await tap(234);
+      await Future<void>.delayed(Duration.zero);
+      second.dispose();
+      await received.future.timeout(const Duration(seconds: 2));
+      expect(control.events.single, replacement.events.single);
+      await invoke('ack_notification', {'event_id': jsonDecode(control.events.single)['event_id']});
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(delays, [5, 10]);
+      expect(control.events, hasLength(1));
+    }, zoneSpecification: ZoneSpecification(createTimer: (self, parent, zone, delay, callback) {
+      if ([5, 10].contains(delay.inSeconds)) {
+        delays.add(delay.inSeconds);
+        delay = const Duration(milliseconds: 40);
+      }
+      return parent.createTimer(zone, delay, callback);
+    }));
+  });
+
+  test('posted state survives remount and recognizes updates and reuse', () async {
+    const bridge = MethodChannel('flet_android_notifications/bridge');
+    final active = <Map<String, dynamic>>[{'id': 143, 'title': 'First'}];
+    native = (call) async {
+      if (call.method == 'getNotificationAppLaunchDetails') return null;
+      if (call.method == 'getActiveNotifications') return active;
+      return true;
+    };
+    Future<void> mount() async {
+      service = NotificationsService(control: control)..init();
+      await invoke('are_notifications_enabled');
+      await Future<void>.delayed(const Duration(milliseconds: 260));
+    }
+    Future<void> change() async {
+      await binding.defaultBinaryMessenger.handlePlatformMessage(
+        bridge.name, const StandardMethodCodec().encodeMethodCall(const MethodCall('changed')), (_) {},
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 260));
+    }
+    control = PostedControl();
+    await mount();
+    final first = control.events.single;
+    service.dispose();
+    await mount();
+    expect(control.events, [first, first]);
+    await invoke('ack_notification', {'event_id': jsonDecode(first)['event_id']});
+    service.dispose();
+    await mount();
+    expect(control.events, hasLength(2));
+    active.single['title'] = 'Changed';
+    await change();
+    expect(jsonDecode(control.events.last)['title'], 'Changed');
+    active.clear();
+    await change();
+    active.add({'id': 143, 'title': 'Changed'});
+    await change();
+    expect(control.events, hasLength(4));
+    expect(control.events.toSet(), hasLength(3));
+  });
+
   test('an action arriving during replay remains queued', () async {
     SharedPreferences.setMockInitialValues({'${queueKey}_001': 'first'});
     Future<void>? arriving;
