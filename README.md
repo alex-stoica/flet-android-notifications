@@ -1,9 +1,8 @@
 # flet-android-notifications
 
 > [!CAUTION]
-> **Maintenance mode starts in March 2027.** Flet now offers the official
-> [flet-notifications](https://pypi.org/project/flet-notifications/) package.
-> We recommend it for new projects.
+> **Maintenance mode starts in March 2027.** For new projects, use Flet’s official
+> [flet-notifications](https://pypi.org/project/flet-notifications/).
 
 Android actions, scheduling, progress, styles and timers via `flutter_local_notifications`.
 
@@ -13,7 +12,7 @@ Android actions, scheduling, progress, styles and timers via `flutter_local_noti
   <img src="https://raw.githubusercontent.com/alex-stoica/flet-android-notifications/master/docs/screenshots/colorized-foreground-service.png" width="45%" alt="Foreground service with red colorized background on Samsung OneUI, plus secret/sub-text/vibration variants" />
 </p>
 
-*Samsung One UI examples; appearance varies by device.*
+*Samsung One UI. Appearance varies by device.*
 
 ## Install
 
@@ -21,7 +20,7 @@ Android actions, scheduling, progress, styles and timers via `flutter_local_noti
 pip install flet-android-notifications
 ```
 
-In your app's `pyproject.toml`:
+In `pyproject.toml`
 
 ```toml
 [project]
@@ -54,7 +53,7 @@ ft.run(main)
 
 Keep one service outside `page.overlay` and `page.controls`.
 
-Build an APK; desktop preview cannot send notifications.
+Build an APK. Desktop previews cannot send notifications.
 
 ### Build and install
 
@@ -73,15 +72,14 @@ flutter build apk --release
 adb install -r build/app/outputs/flutter-apk/app-release.apk
 ```
 
-Only a missing-desugaring failure permits continuing to patch/rebuild. Fix other
-errors first. Repatch after regeneration. `adb install -r` preserves data and
-permissions. Windows builds need `PYTHONIOENCODING=utf-8`.
+Fix all errors except missing desugaring before patching. Repatch after regeneration.
+`adb install -r` preserves data and permissions. On Windows, set `PYTHONIOENCODING=utf-8`.
 
 [More examples](https://github.com/alex-stoica/flet-android-notifications/tree/master/examples).
 
-Demo: `uv sync` uses this checkout. Refresh its ignored lockfile with
-`uv lock --upgrade-package flet`. With compatible Flutter on `PATH`, run
-`uv run --with flet-cli python build.py` to build, patch, and install.
+For the demo, `uv sync` uses this checkout. Update the ignored lockfile with
+`uv lock --upgrade-package flet`. With compatible Flutter on `PATH`,
+`uv run --with flet-cli python build.py` builds, patches and installs.
 
 ## Actions and taps
 
@@ -96,8 +94,9 @@ notifications = FletAndroidNotifications(on_notification_tap=on_tap)
 
 `action_id=""` identifies body taps. Inline replies supply `data["input"]`.
 
-Register at creation. Await writes before returning. Successful callbacks acknowledge events.
-Deduplicate retries by `event_id`.
+Register callbacks at creation. Await writes before returning to acknowledge delivery.
+Deduplicate by `event_id`. While the app is running, retries start after 5, 10 and 20 seconds.
+The delay doubles up to five minutes between attempts. Retries stop on acknowledgment.
 For headless actions, swipes and dynamic content, install `flet-android-notifications[background]` and define `jobs.handle(item)`.
 
 ### Action buttons and inline replies
@@ -124,7 +123,7 @@ await notifications.show_notification(
 )
 ```
 
-Dicts also accept these fields, `title_color`, `icon`, `icon_type`, `contextual`, and `invisible`. Contextual actions require icons. Check appearance per device. Workers read `item.payload`. Live swipes use `dismiss_mode="foreground"` and `on_notification_dismissed`.
+Dicts accept the same fields plus `title_color`, `icon`, `icon_type`, `contextual` and `invisible`. Contextual actions require icons. Check device rendering. Workers read `item.payload`. Handle live swipes with `dismiss_mode="foreground"` and `on_notification_dismissed`.
 
 ---
 
@@ -141,13 +140,11 @@ await notifications.schedule_notification(
 )
 ```
 
-The default timing is inexact. For exact modes, declare `SCHEDULE_EXACT_ALARM`
-and check `can_schedule_exact_notifications()`; request access with
-`request_exact_alarm_permission()` if needed. Declare `RECEIVE_BOOT_COMPLETED`
-to restore schedules after reboot. Add these under `tool.flet.android.permission`.
+Scheduling defaults to inexact. Under `tool.flet.android.permission`, declare
+`RECEIVE_BOOT_COMPLETED` for reboot recovery and `SCHEDULE_EXACT_ALARM` for exact timing.
+Check `can_schedule_exact_notifications()` before calling `request_exact_alarm_permission()`.
 
-For calendar reminders that stay at the same local time across daylight-saving
-changes, set `time_zone` to an IANA name (or pass a datetime with `ZoneInfo`):
+To preserve local time across DST, pass an IANA `time_zone` or a `ZoneInfo` datetime.
 
 ```python
 await notifications.schedule_notification(
@@ -160,17 +157,14 @@ await notifications.schedule_notification(
 )
 ```
 
-A naive datetime uses `time_zone` when provided; an aware datetime keeps its
-instant and uses the selected zone for recurrence. Without a named zone,
-recurrence retains the previous UTC behavior. One-off notifications keep their
-instant, and interval-based repeats remain elapsed-time schedules.
-Recreate existing recurring schedules after upgrading: their original timezone
-was not saved. The chosen zone stays fixed if the device's timezone changes.
+Naive datetimes use the supplied `time_zone`. Aware datetimes preserve the instant.
+Calendar repeats follow the named zone (UTC by default), even when the device changes zones.
+One-offs preserve their instant. Intervals measure elapsed time.
+Recreate legacy repeats after upgrading because earlier versions omitted the zone.
 
 ## Foreground service
 
-Start a native foreground service with a visible notification. This does not,
-by itself, guarantee that Python work continues after the app is killed.
+A native foreground service shows a notification. Python work may still stop when Android kills the app.
 
 ```python
 await notifications.start_foreground_service(
@@ -185,41 +179,37 @@ await notifications.start_foreground_service(
 await notifications.stop_foreground_service()
 ```
 
-**Parameters specific to foreground service:**
+**Service options**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `start_type` | `str` | `"start_sticky"` | `start_sticky`, `start_not_sticky`, `start_sticky_compatibility`, `start_redeliver_intent` |
 | `foreground_service_types` | `list[str]\|None` | `None` | e.g. `["special_use"]`, `["location"]`, `["media_playback"]` |
-| `when` | `datetime\|None` | `None` | Header timestamp / timer base; Android uses now if omitted. Naive datetimes use local time. |
-| `show_when` | `bool` | `True` | Show the header timestamp or timer |
-| `uses_chronometer` | `bool` | `False` | Show a live elapsed-time counter in place of the timestamp |
-| `chronometer_count_down` | `bool` | `False` | With `uses_chronometer=True`, count down toward a future `when` |
+| `when` | `datetime\|None` | `None` | Timestamp or timer base. Defaults to now. Naive values use local time. |
+| `show_when` | `bool` | `True` | Show timestamp or timer |
+| `uses_chronometer` | `bool` | `False` | Replace timestamp with elapsed time |
+| `chronometer_count_down` | `bool` | `False` | Count down to a future `when` with `uses_chronometer=True` |
 
-Since **0.11.0**, native `flutter_local_notifications` timers preserve timestamp
-defaults without custom layouts or forks. Other options match `show_notification`.
+Since 0.11.0, native timers preserve timestamp defaults without forks or custom layouts.
+Other options match `show_notification`.
 
-**Important:**
+- Android requires a nonzero `notification_id`.
+- Only `stop_foreground_service()` removes this notification. Both cancel methods leave it active.
+- Declare `FOREGROUND_SERVICE` and the type permission (e.g. `FOREGROUND_SERVICE_SPECIAL_USE`).
 
-- `notification_id` must not be 0 (Android constraint)
-- The notification is **not** removed by `cancel()` or `cancel_all()` — use `stop_foreground_service()`
-- Requires `FOREGROUND_SERVICE` permission plus a type-specific permission (e.g. `FOREGROUND_SERVICE_SPECIAL_USE`)
-
-Since 0.12.0, foreground services require explicit configuration:
+Since 0.12.0, configure services explicitly.
 
 ```sh
 flet-android-notifications-patch --foreground-service-type specialUse --foreground-service-subtype "User-started notification demo with explicit stop"
 ```
 
-Choose your app's service type and purpose. `specialUse` requires an explanation;
-omitted options preserve existing services.
+Specify the service type and explain `specialUse`. Omitted options preserve existing services.
 
 ### Dismissal on Android 14+
 
-Android 14+ lets unlocked users swipe away ongoing notifications, including
-foreground services. Media and call styles are exempt. `ongoing=True` still
-prevents lock-screen dismissal and "Clear all".
-([Android behavior changes](https://developer.android.com/about/versions/14/behavior-changes-all#non-dismissable-notifications)).
+On [Android 14+](https://developer.android.com/about/versions/14/behavior-changes-all#non-dismissable-notifications),
+unlocked users can dismiss ongoing notifications, including foreground services,
+except media and calls. `ongoing=True` blocks lock-screen dismissal and “Clear all”.
 
 ## Styles
 
@@ -239,8 +229,7 @@ style=BigPictureStyle(drawable_resource="splash")
 # list of lines
 style=InboxStyle(["Line 1", "Line 2", "Line 3"], summary_text="3 items")
 
-# chat style with per-message senders (first person is the user themselves;
-# messages with person=None are attributed to them)
+# The first person is the user. person=None marks their messages.
 style=MessagingStyle(
     NotificationPerson("Me"),
     conversation_title="Team chat",
@@ -257,12 +246,12 @@ style=MessagingStyle(
 
 | Method | Description |
 |---|---|
-| `show_notification(id, title, body, ...)` | show a notification immediately |
-| `schedule_notification(id, title, body, scheduled_time, ...)` | fire at a future time via AlarmManager |
-| `periodically_show(id, title, body, repeat_interval, ...)` | repeat every minute / hour / day / week |
-| `periodically_show_with_duration(id, title, body, duration_seconds, ...)` | repeat at a custom interval |
-| `start_foreground_service(id, title, body, ...)` | start a foreground service with persistent notification |
-| `stop_foreground_service()` | stop the foreground service and remove its notification |
+| `show_notification(id, title, body, ...)` | show immediately |
+| `schedule_notification(id, title, body, scheduled_time, ...)` | schedule via AlarmManager |
+| `periodically_show(id, title, body, repeat_interval, ...)` | repeat every minute, hour, day or week |
+| `periodically_show_with_duration(id, title, body, duration_seconds, ...)` | repeat at custom intervals |
+| `start_foreground_service(id, title, body, ...)` | start service with persistent notification |
+| `stop_foreground_service()` | stop service and remove notification |
 | `cancel(notification_id)` | cancel one notification |
 | `cancel_all()` | cancel all notifications |
 
@@ -274,29 +263,25 @@ style=MessagingStyle(
 | `get_pending_notifications()` | `list[dict]` — scheduled/periodic (id, title, body, payload) |
 | `get_notification_app_launch_details()` | `dict` with `did_notification_launch_app` and the launching tap's `notification_response` |
 
-### Permission & status methods
+### Permissions and status
 
 | Method | Returns |
 |---|---|
 | `request_permissions()` | `bool` — request POST_NOTIFICATIONS (Android 13+) |
 | `request_exact_alarm_permission()` | `bool` — request exact-alarm access (Android 12+) |
 | `request_full_screen_intent_permission()` | `bool` — request USE_FULL_SCREEN_INTENT (Android 14+) |
-| `are_notifications_enabled()` | `bool` — are notifications enabled for the app |
-| `can_schedule_exact_notifications()` | `bool` — may the app schedule exact alarms |
-| `has_notification_policy_access()` | `bool` — has do-not-disturb policy access (gates `channel_bypass_dnd`) |
-| `request_notification_policy_access()` | opens the system DND-access screen; confirm afterwards with `has_notification_policy_access()` |
+| `are_notifications_enabled()` | `bool` — app notifications enabled |
+| `can_schedule_exact_notifications()` | `bool` — exact alarms allowed |
+| `has_notification_policy_access()` | `bool` — DND access for `channel_bypass_dnd` |
+| `request_notification_policy_access()` | opens DND settings. Recheck `has_notification_policy_access()` |
 
-Use the status checks (`are_notifications_enabled`, `can_schedule_exact_notifications`,
-`has_notification_policy_access`) to tell *why* a notification didn't appear instead of guessing.
+Use these checks to diagnose missing alerts. `open_app_notification_settings()` lets
+users re-enable notifications or adjust channels.
 
-`open_app_notification_settings()` opens the Android notification-settings screen
-for this app, so users can re-enable notifications or adjust channels.
+### Channels
 
-### Channel management methods
-
-Channel sound/vibration/importance are fixed after creation. Use a new channel ID
-for different defaults, or let users change settings via `open_app_notification_settings()`.
-Deleting and recreating the same ID restores its old settings
+Sound, vibration and importance require a new channel ID or user changes via
+`open_app_notification_settings()`. Recreating an ID restores its previous settings
 ([Android reference](https://developer.android.com/reference/android/app/NotificationManager#deleteNotificationChannel(java.lang.String))).
 
 | Method | Description |
@@ -318,7 +303,7 @@ for types, defaults, scheduling modes, and method-specific exceptions.
 - **Small icons**: vector drawable XML in `res/drawable/` (24dp, white on transparent)
 - **Sounds**: audio files in `res/raw/`, reference by name without extension: `sound="alert_tone"`
 
-Add `res/raw/keep.xml` to prevent resource stripping:
+Prevent resource stripping with `res/raw/keep.xml`.
 
 ```xml
 <?xml version="1.0" encoding="utf-8"?>
@@ -326,18 +311,17 @@ Add `res/raw/keep.xml` to prevent resource stripping:
     tools:keep="@raw/*,@drawable/ic_*" />
 ```
 
-A channel's sound is fixed at creation; use a new `channel_id` for a new default sound.
+Changing the default sound requires a new `channel_id`.
 
 ## Device rendering
 
-Android controls layout; exact positioning is not customizable here. Colors and
-action styling vary by device. The demo was tested on a Galaxy S25 (Android 16);
-full-background `colorized=True` was observed with a foreground service.
+Android controls positioning. Colors and actions vary by device. On a Galaxy S25
+(Android 16), `colorized=True` filled the foreground notification background.
 
 ## Limitations
 
-- **Android only.** iOS support would need `DarwinNotificationDetails` in the Dart layer.
-- **Desktop**: the service instantiates without error but notifications won't appear.
+- **Android only.** iOS requires `DarwinNotificationDetails` in Dart.
+- **Desktop** loads the service without displaying notifications.
 
 ## How it works
 
@@ -348,16 +332,17 @@ Python app → FletAndroidNotifications (ft.Service)
       → flutter_local_notifications plugin → Android NotificationManager
 ```
 
-`flet build apk` adds the installed package's `flutter/` Dart sources as a path dependency.
+`flet build apk` adds `flutter/` as a path dependency. Android routes worker and app
+schedules through the main process so a later write cannot restore a stale list of alarms.
+`on_notification_posted` uses events instead of polling.
 
 ## Building this repo's demo
 
-Use `python build.py` with Flet CLI and Flutter installed. `--skip-install` builds
-without a device; `--skip-flet` refreshes Python/Dart sources in an existing build.
-Run the full build after dependency, asset, or packaging changes.
+With Flet CLI and Flutter, run `python build.py`. `--skip-install` builds without a device.
+`--skip-flet` refreshes Python, Dart and Android sources. Rebuild fully after dependency,
+asset or packaging changes.
 
-The repo's `tool.flet.dev_packages` and `tool.flet.app.exclude` settings are for
-local development only. Do not copy them into a PyPI-installed app.
+Omit the demo’s local `tool.flet.dev_packages` and `tool.flet.app.exclude` settings in PyPI apps.
 
 ## License
 

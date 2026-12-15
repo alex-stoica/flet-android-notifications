@@ -1,6 +1,6 @@
 [project]
 name = "flet-android-notifications"
-version = "0.13.0"
+version = "0.13.1"
 description = "Native local notifications for Flet apps (Android)"
 requires-python = ">=3.11"
 readme = "README.md"
@@ -35,6 +35,7 @@ Issues = "https://github.com/alex-stoica/flet-android-notifications/issues"
 flet-android-notifications-patch = "flet_android_notifications.patcher:main"
 
 [tool.hatch.build.targets.wheel]
+exclude = ["src/flutter/**/test/**"]
 packages = ["src/flet_android_notifications", "src/flutter"]
 
 [build-system]

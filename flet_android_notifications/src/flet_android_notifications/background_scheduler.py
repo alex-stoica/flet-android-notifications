@@ -9,6 +9,17 @@ from .flet_android_notifications import FletAndroidNotifications
 
 
 class _WorkerNotifications(FletAndroidNotifications):
+    async def _read_reply(self):
+        chunks = bytearray()
+        while True:
+            try:
+                chunks.extend(await self._reader.readuntil(b"\n"))
+                return chunks
+            except asyncio.LimitOverrunError as exc:
+                chunks.extend(await self._reader.readexactly(exc.consumed))
+            except asyncio.IncompleteReadError as exc:
+                raise ConnectionError("Notification scheduler disconnected") from exc
+
     async def _invoke_method(self, method_name, arguments=None, **kwargs):
         if method_name not in {"cancel", "cancel_all", "schedule_notification", "show_notification",
                                "get_active_notifications", "get_pending_notifications"}:
@@ -20,7 +31,7 @@ class _WorkerNotifications(FletAndroidNotifications):
             try:
                 self._writer.write(json.dumps(request).encode() + b"\n")
                 await self._writer.drain()
-                line = await asyncio.wait_for(self._reader.readline(), timeout=30)
+                line = await asyncio.wait_for(self._read_reply(), timeout=30)
                 if not line:
                     raise ConnectionError("Notification scheduler disconnected")
                 return json.loads(line)

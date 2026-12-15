@@ -44,14 +44,20 @@ def patch_manifest_file(
     if foreground_service_subtype and "specialUse" not in types:
         raise ValueError("foreground_service_subtype requires specialUse")
     for name in ("ScheduledNotificationReceiver", "ScheduledNotificationBootReceiver", "ActionBroadcastReceiver"):
-        if any(r.get(NAME) == PLUGIN + name for r in application.findall("receiver")):
-            continue
-        receiver = ET.SubElement(application, "receiver", {NAME: PLUGIN + name, f"{{{ANDROID}}}exported": "false"})
+        receiver = next((r for r in application.findall("receiver") if r.get(NAME) == PLUGIN + name), None)
+        if receiver is None:
+            receiver = ET.SubElement(application, "receiver", {NAME: PLUGIN + name, f"{{{ANDROID}}}exported": "false"})
         if name == "ScheduledNotificationBootReceiver":
-            intent = ET.SubElement(receiver, "intent-filter")
-            for action in ("android.intent.action.BOOT_COMPLETED", "android.intent.action.MY_PACKAGE_REPLACED",
-                           "android.intent.action.QUICKBOOT_POWERON", "com.htc.intent.action.QUICKBOOT_POWERON"):
-                ET.SubElement(intent, "action", {NAME: action})
+            present = {a.get(NAME) for f in receiver.findall("intent-filter")
+                       if f.find("data") is None for a in f.findall("action")}
+            missing = [action for action in (
+                "android.intent.action.BOOT_COMPLETED", "android.intent.action.MY_PACKAGE_REPLACED",
+                "android.intent.action.QUICKBOOT_POWERON", "com.htc.intent.action.QUICKBOOT_POWERON"
+            ) if action not in present]
+            if missing:
+                intent = ET.SubElement(receiver, "intent-filter")
+                for action in missing:
+                    ET.SubElement(intent, "action", {NAME: action})
     permissions = {"POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED"}
     if types:
         if service is None:

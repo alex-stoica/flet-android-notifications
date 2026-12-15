@@ -177,3 +177,17 @@ def test_gradle_without_compileoptions_block(tmp_path):
     text = g.read_text(encoding="utf-8")
     assert "compileOptions {" in text
     assert "isCoreLibraryDesugaringEnabled = true" in text
+
+
+def test_boot_receiver_repairs_partial_filter(tmp_path):
+    path = tmp_path / "AndroidManifest.xml"
+    name = "com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver"
+    path.write_text(f"""<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application><receiver android:name="{name}" android:exported="false">
+    <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
+    </receiver></application></manifest>""")
+    assert patch_manifest_file(path)
+    text = path.read_text()
+    assert text.count(name) == text.count("android.intent.action.BOOT_COMPLETED") == 1
+    assert "android.intent.action.MY_PACKAGE_REPLACED" in text
+    assert not patch_manifest_file(path)

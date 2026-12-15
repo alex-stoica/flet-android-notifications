@@ -24,7 +24,7 @@ def test_ack_only_after_handler_success():
 def test_worker_show_and_query(monkeypatch):
     monkeypatch.setenv("FLET_NOTIFICATION_SOCKET", "worker")
     reader = AsyncMock()
-    reader.readline.side_effect = [b'"ok"', b'"[]"']
+    reader.readuntil.side_effect = [b'"ok"', b'"[]"']
     writer = Mock(drain=AsyncMock(), wait_closed=AsyncMock(), is_closing=Mock(return_value=False))
 
     async def run():
@@ -77,5 +77,21 @@ def test_concurrent_requests_keep_response_order(monkeypatch):
                 reader.feed_data(b'"first"\n"second"\n')
                 assert await asyncio.gather(one, two) == ["first", "second"]
                 assert writer.write.call_count == 2
+
+    asyncio.run(run())
+
+
+def test_large_worker_response_keeps_next_reply(monkeypatch):
+    monkeypatch.setenv("FLET_NOTIFICATION_SOCKET", "worker")
+
+    async def run():
+        reader = asyncio.StreamReader()
+        rows = [{"id": i, "body": "x"*1100} for i in range(200)]
+        reader.feed_data(json.dumps(json.dumps(rows)).encode() + b'\n"ok"\n')
+        writer = Mock(drain=AsyncMock(), wait_closed=AsyncMock())
+        with patch.object(asyncio, "open_unix_connection", AsyncMock(return_value=(reader, writer)), create=True):
+            async with background_scheduler() as client:
+                assert await client.get_pending_notifications() == rows
+                assert await client.cancel(7) == "ok"
 
     asyncio.run(run())

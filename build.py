@@ -284,6 +284,9 @@ def step_copy_dart_source():
     if pubspec.exists():
         shutil.copy2(pubspec, DART_BUILD / "pubspec.yaml")
         print("  copied: pubspec.yaml")
+    if (DART_SRC / "android").is_dir():
+        shutil.copytree(DART_SRC / "android", DART_BUILD / "android", dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("build", ".gradle", "local.properties"))
     for dart_file in (DART_SRC / "lib").rglob("*.dart"):
         rel = dart_file.relative_to(DART_SRC)
         dest = DART_BUILD / rel

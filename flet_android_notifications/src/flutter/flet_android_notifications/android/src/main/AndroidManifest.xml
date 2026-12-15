@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <provider
+            android:name="dev.alexstoica.notifications.NotificationProvider"
+            android:authorities="${applicationId}.flet.notification.bridge"
+            android:exported="false" />
+    </application>
+</manifest>

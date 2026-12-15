@@ -78,7 +78,7 @@ def test_register_action_generator():
 
 def test_worker_scheduler_forwards_calls_and_closes_on_disconnect():
     reader = AsyncMock()
-    reader.readline.side_effect = [b'"ok"\n', b'"error:denied"\n', b'']
+    reader.readuntil.side_effect = [b'"ok"\n', b'"error:denied"\n', b'']
     writer = Mock(drain=AsyncMock(), wait_closed=AsyncMock())
     connect = AsyncMock(return_value=(reader, writer))
 

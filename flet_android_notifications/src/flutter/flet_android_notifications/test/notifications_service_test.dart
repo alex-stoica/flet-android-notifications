@@ -39,6 +39,17 @@ class TestControl extends Fake implements Control {
   }
 }
 
+class PostedControl extends TestControl {
+  @override
+  bool hasEventHandler(String name) => name == 'notification_posted';
+
+  @override
+  void triggerEvent(String eventName, [dynamic data]) {
+    expect(eventName, 'notification_posted');
+    events.add(data as String);
+  }
+}
+
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('dexterous.com/flutter/local_notifications');
@@ -476,26 +487,76 @@ void main() {
     expect(control.events.length, 2);
   });
 
-  test('retry backs off, then stops at ACK', () async {
+  test('observation coalesces native signals and sleeps when idle', () async {
+    const bridge = MethodChannel('flet_android_notifications/bridge');
+    final subscriptions = <bool>[];
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge, (call) async {
+      expect(call.method, 'observe');
+      subscriptions.add(call.arguments as bool);
+      return null;
+    });
+    addTearDown(() => binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge, null));
+    final active = <Map<String, dynamic>>[];
+    var reads = 0;
+    native = (call) async {
+      if (call.method == 'getActiveNotifications') {
+        reads++;
+        return active;
+      }
+      if (call.method == 'getNotificationAppLaunchDetails') return null;
+      return true;
+    };
+    Future<void> signal() async {
+      await binding.defaultBinaryMessenger.handlePlatformMessage(
+        bridge.name,
+        const StandardMethodCodec().encodeMethodCall(const MethodCall('changed')),
+        (_) {},
+      );
+    }
+    control = PostedControl();
+    service = NotificationsService(control: control)..init();
+    await invoke('are_notifications_enabled');
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(subscriptions, [true]);
+    expect(reads, 1);
+    active.add({'id': 42, 'title': 'A'});
+    for (var i = 0; i < 30; i++) {
+      await signal();
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(reads, 2);
+    expect(jsonDecode(control.events.single)['notification_id'], 42);
+    await signal();
+    await Future<void>.delayed(const Duration(milliseconds: 3300));
+    expect(reads, 3);
+    expect(control.events, hasLength(1));
+    await signal();
+    service.dispose();
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(subscriptions, [true, false]);
+    expect(reads, 3);
+  });
+
+  test('retry survives 35 seconds, caps delay and stops at ACK', () async {
     final delays = <int>[];
     final retry = Completer<void>();
     control.beforeEvent = (_) {
-      if (control.events.length == 2) retry.complete();
+      if (control.events.length == 8) retry.complete();
     };
     await runZoned(() async {
       service.init();
       await invoke('are_notifications_enabled');
       await tap(1010);
       await retry.future.timeout(const Duration(seconds: 2));
-      expect(control.events.length, 3);
+      expect(control.events.length, 9);
       expect(control.events.toSet(), hasLength(1));
       final id = jsonDecode(control.events.first)['event_id'];
       await invoke('ack_notification', {'event_id': id});
       await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(control.events.length, 3);
-      expect(delays, [5, 10, 20]);
+      expect(control.events.length, 9);
+      expect(delays, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
     }, zoneSpecification: ZoneSpecification(createTimer: (self, parent, zone, delay, callback) {
-      if (const [5, 10, 20].contains(delay.inSeconds)) {
+      if (const [5, 10, 20, 40, 80, 160, 300].contains(delay.inSeconds)) {
         delays.add(delay.inSeconds);
         delay = const Duration(milliseconds: 20);
       }
@@ -546,4 +607,43 @@ void main() {
     service.dispose();
     expect(control.listener, isNull);
   });
+  test('worker unavailable with a local tap pending', () async {
+    const worker = MethodChannel('flet_android_background');
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(worker, (call) async {
+      if (call.method == 'pending_notifications') throw PlatformException(code:'worker_failed');
+      return true;
+    });
+    addTearDown(() => binding.defaultBinaryMessenger.setMockMethodCallHandler(worker, null));
+    SharedPreferences.setMockInitialValues({'${queueKey}_tap': jsonEncode({'event_id':'tap','payload':'ok'})});
+    service.init();
+    await invoke('are_notifications_enabled');
+    expect(control.events, hasLength(1));
+    await invoke('ack_notification', {'event_id': 'tap'});
+    final status = await invoke('replay_notifications');
+    expect(status, startsWith('error:'));
+    expect(control.events, hasLength(1));
+  });
+  test('tap arriving after offline worker', () async {
+    SharedPreferences.setMockInitialValues({'${queueKey}_tap': jsonEncode({'event_id':'tap','payload':'ok'})});
+    service.init();
+    await invoke('are_notifications_enabled');
+    expect(control.events, hasLength(1));
+  });
+  test('two simultaneous services, only earlier one handles taps', () async {
+    service.init();
+    await invoke('are_notifications_enabled');
+    final other = NoTapControl();
+    final replacement = NotificationsService(control: other)..init();
+    try {
+      await other.listener!('are_notifications_enabled', {});
+      await tap(991);
+      await Future<void>.delayed(Duration.zero);
+    } finally { replacement.dispose(); }
+    await Future<void>.delayed(Duration.zero);
+    expect(control.events,hasLength(1));
+  });
+}
+class NoTapControl extends TestControl {
+  @override
+  bool hasEventHandler(String name) => false;
 }
