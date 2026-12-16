@@ -5,7 +5,7 @@ description = "Demo app for flet-android-notifications"
 requires-python = ">=3.11"
 dependencies = [
     "flet==1.1.4",
-    "flet-android-notifications>=0.13.2",
+    "flet-android-notifications>=0.14.0",
     "msgpack>=1.2.4,<2",
 ]
 
@@ -21,10 +21,7 @@ dependencies = [
 exclude = [
     "flet_android_notifications",
     ".env",
-    ".git",
-    ".venv",
-    ".github",
-    ".claude",
+    ".*",
     "docs",
     "insights",
     "DETAILS.md",

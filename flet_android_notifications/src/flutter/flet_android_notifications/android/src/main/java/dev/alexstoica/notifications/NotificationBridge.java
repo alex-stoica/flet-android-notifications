@@ -1,6 +1,11 @@
 package dev.alexstoica.notifications;
 
+import android.app.Notification;
+import android.app.NotificationManager;
 import android.content.Context;
+import android.os.Build;
+import android.service.notification.StatusBarNotification;
+import java.util.HashMap;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Handler;
@@ -37,18 +42,38 @@ public final class NotificationBridge implements FlutterPlugin {
     private FlutterEngine engine;
     private MethodChannel events;
     private SharedPreferences schedules;
+    private NotificationManager manager;
     private final SharedPreferences.OnSharedPreferenceChangeListener observer =
         (prefs, key) -> changed();
 
+    private Object snapshot() {
+        if (Build.VERSION.SDK_INT < 23 || manager == null) return null;
+        try {
+            var rows = new ArrayList<HashMap<String, Object>>();
+            for (StatusBarNotification item : manager.getActiveNotifications()) {
+                var extras = item.getNotification().extras;
+                var row = new HashMap<String, Object>();
+                row.put("id", item.getId());
+                row.put("title", extras.getCharSequence(Notification.EXTRA_TITLE, "").toString());
+                row.put("body", extras.getCharSequence(Notification.EXTRA_TEXT, "").toString());
+                rows.add(row);
+            }
+            return rows;
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
     private static void changed() {
         for (NotificationBridge bridge : engines) {
-            if (bridge.schedules != null) bridge.events.invokeMethod("changed", null);
+            if (bridge.schedules != null) bridge.events.invokeMethod("changed", bridge.snapshot());
         }
     }
 
     @Override public void onAttachedToEngine(FlutterPluginBinding binding) {
         engine = binding.getFlutterEngine();
         Context context = binding.getApplicationContext();
+        manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         BinaryMessenger messenger = binding.getBinaryMessenger();
         engines.add(this);
         events = new MethodChannel(messenger, "flet_android_notifications/bridge");

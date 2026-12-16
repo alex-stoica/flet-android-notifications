@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 import json
 import logging
@@ -329,6 +329,21 @@ _VALID_FOREGROUND_SERVICE_TYPES = {
 }
 
 
+def _validate_id(notification_id):
+    if type(notification_id) is not int or not -(2**31) <= notification_id < 2**31:
+        raise ValueError("Invalid notification ID")
+
+
+def _validate_request(notification_id, progress, max_progress, indeterminate, timeout_after):
+    _validate_id(notification_id)
+    if any(type(n) is not int or not 0 <= n < 2**31 for n in (progress, max_progress)):
+        raise ValueError("Progress must fit a nonnegative 32-bit integer")
+    if not indeterminate and progress > max_progress:
+        raise ValueError("progress exceeds max_progress")
+    if timeout_after is not None and (type(timeout_after) is not int or not 0 < timeout_after < 2**63):
+        raise ValueError("timeout_after must be positive milliseconds")
+
+
 def _validate_enum(value: str, valid: set, name: str) -> None:
     if value not in valid:
         raise ValueError(f"{name} must be one of {sorted(valid)}, got: {value!r}")
@@ -392,9 +407,9 @@ def _normalize_action(action: NotificationActionLike) -> dict:
     else:
         raise TypeError(f"action must be NotificationAction or dict, got {type(action).__name__}")
 
-    if not isinstance(data.get("id"), str) or not data["id"]:
+    if not isinstance(data.get("id"), str) or not data["id"].strip():
         raise ValueError("action id must be a non-empty string")
-    if not isinstance(data.get("title"), str) or not data["title"]:
+    if not isinstance(data.get("title"), str) or not data["title"].strip():
         raise ValueError("action title must be a non-empty string")
 
     data.setdefault("cancel_notification", True)
@@ -420,7 +435,10 @@ def _normalize_action(action: NotificationActionLike) -> dict:
 
 
 def _normalize_actions(actions: Optional[list[NotificationActionLike]]) -> list[dict]:
-    return [_normalize_action(action) for action in actions or []]
+    normalized = [_normalize_action(action) for action in actions or []]
+    if len({action["id"] for action in normalized}) != len(normalized):
+        raise ValueError("Duplicate action ID")
+    return normalized
 
 
 def _dismiss_options(mode):
@@ -473,8 +491,7 @@ class FletAndroidNotifications(ft.Service):
         from flet_android_background.jobs import handler_name
         from .background_scheduler import render_notification
 
-        if type(notification_id) is not int or not -(2**31) <= notification_id < 2**31:
-            raise ValueError("Invalid notification ID")
+        _validate_id(notification_id)
         if payload is not None and not isinstance(payload, dict):
             raise TypeError("payload must be a dictionary")
         data = dict(notification_id=notification_id, renderer=handler_name(renderer), data=payload or {})
@@ -559,6 +576,7 @@ class FletAndroidNotifications(ft.Service):
     ):
         """Show a notification with optional styling and actions. Tap events contain payload, action_id and inline input. Native failures raise NotificationError."""
         _validate_enum(importance, _VALID_IMPORTANCES, "importance")
+        _validate_request(notification_id, progress, max_progress, indeterminate, timeout_after)
         _validate_enum(group_alert_behavior, _VALID_GROUP_ALERT_BEHAVIORS, "group_alert_behavior")
         _validate_appearance(
             large_icon=large_icon, large_icon_type=large_icon_type,
@@ -655,6 +673,7 @@ class FletAndroidNotifications(ft.Service):
     ):
         """Schedule using Android alarms. Aware datetimes preserve their instant; named zones preserve recurring local times across DST. Exact modes require permission."""
         _validate_enum(importance, _VALID_IMPORTANCES, "importance")
+        _validate_request(notification_id, progress, max_progress, indeterminate, timeout_after)
         _validate_enum(group_alert_behavior, _VALID_GROUP_ALERT_BEHAVIORS, "group_alert_behavior")
         _validate_enum(schedule_mode, _VALID_SCHEDULE_MODES, "schedule_mode")
         if match_date_time_components is not None:
@@ -669,6 +688,8 @@ class FletAndroidNotifications(ft.Service):
                 scheduled_time = scheduled_time.replace(tzinfo=location)
         else:
             time_zone = getattr(scheduled_time.tzinfo, "key", None) or "UTC"
+            if match_date_time_components is not None and scheduled_time.utcoffset() is None:
+                scheduled_time = scheduled_time.replace(tzinfo=timezone.utc)
         epoch_ms = int(scheduled_time.timestamp() * 1000)
         result = await self._invoke_method(
             method_name="schedule_notification",
@@ -762,6 +783,7 @@ class FletAndroidNotifications(ft.Service):
     ):
         """Repeat every_minute, hourly, daily or weekly. Other options match show_notification; native failures raise NotificationError."""
         _validate_enum(importance, _VALID_IMPORTANCES, "importance")
+        _validate_request(notification_id, progress, max_progress, indeterminate, timeout_after)
         _validate_enum(group_alert_behavior, _VALID_GROUP_ALERT_BEHAVIORS, "group_alert_behavior")
         _validate_enum(repeat_interval, _VALID_REPEAT_INTERVALS, "repeat_interval")
         _validate_enum(schedule_mode, _VALID_SCHEDULE_MODES, "schedule_mode")
@@ -858,12 +880,15 @@ class FletAndroidNotifications(ft.Service):
     ):
         """Repeat at duration_seconds intervals. Other options match show_notification; native failures raise NotificationError."""
         _validate_enum(importance, _VALID_IMPORTANCES, "importance")
+        _validate_request(notification_id, progress, max_progress, indeterminate, timeout_after)
         _validate_enum(group_alert_behavior, _VALID_GROUP_ALERT_BEHAVIORS, "group_alert_behavior")
         _validate_appearance(
             large_icon=large_icon, large_icon_type=large_icon_type,
             color=color, visibility=visibility, category=category,
         )
         _validate_enum(schedule_mode, _VALID_SCHEDULE_MODES, "schedule_mode")
+        if type(duration_seconds) not in (int, float) or not 60 <= duration_seconds < 2**63 / 1000:
+            raise ValueError("duration_seconds must fit milliseconds and be at least 60")
         result = await self._invoke_method(
             method_name="periodically_show_with_duration",
             arguments={
@@ -959,6 +984,7 @@ class FletAndroidNotifications(ft.Service):
         if notification_id == 0:
             raise ValueError("notification_id must not be 0 for foreground services (Android constraint)")
         _validate_enum(importance, _VALID_IMPORTANCES, "importance")
+        _validate_request(notification_id, progress, max_progress, indeterminate, timeout_after)
         _validate_enum(group_alert_behavior, _VALID_GROUP_ALERT_BEHAVIORS, "group_alert_behavior")
         _validate_enum(start_type, _VALID_START_TYPES, "start_type")
         if foreground_service_types is not None:
@@ -1074,6 +1100,7 @@ class FletAndroidNotifications(ft.Service):
         Raises:
             NotificationError: If the native side reports an error.
         """
+        _validate_id(notification_id)
         result = await self._invoke_method(
             method_name="cancel",
             arguments={"id": notification_id},

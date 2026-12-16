@@ -9,7 +9,13 @@ permissions:
   contents: write
 
 jobs:
+  checks:
+    uses: ./.github/workflows/compatibility.yml
+    permissions:
+      contents: read
+
   publish:
+    needs: checks
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -22,6 +28,18 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Validate release tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, tomllib
+          version = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"]
+          dart = pathlib.Path("src/flutter/flet_android_notifications/pubspec.yaml").read_text().splitlines()
+          if os.environ["RELEASE_TAG"] != "v" + version or "version: " + version not in dart:
+              raise SystemExit("Tag, Python and Flutter versions must match")
+          PY
+
       - name: install build tools
         run: pip install build twine
 
@@ -29,24 +47,17 @@ jobs:
         run: |
           python -m build
           twine check --strict dist/*
+          python -m pip install dist/*.whl
+          python -I -c "import flet_android_notifications"
 
       - name: publish to PyPI
         env:
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        run: twine upload --skip-existing dist/*
+        run: twine upload dist/*
 
       - name: create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd ..
-          if gh release view "${{ github.ref_name }}" > /dev/null 2>&1; then
-            gh release upload "${{ github.ref_name }}" --clobber \
-              flet_android_notifications/dist/*
-          else
-            gh release create "${{ github.ref_name }}" \
-              --title "${{ github.ref_name }}" \
-              --generate-notes \
-              flet_android_notifications/dist/*
-          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes

@@ -116,8 +116,7 @@ class NotificationsService extends FletService with _NotificationMethods {
   AppLifecycleListener? _lifecycle;
   static Timer? _refresh;
   static bool _watching = false;
-  static bool _observeAgain = false;
-  static bool _checking = false;
+  static Future<void> _observations = Future<void>.value();
 
   static void _queueObservation() {
     if (!_watching || _refresh != null) return;
@@ -158,37 +157,33 @@ class NotificationsService extends FletService with _NotificationMethods {
     });
   }
 
-  Future<void> _observe() async {
-    if (_recipient('notification_posted') != this) return;
-    if (_checking) {
-      _observeAgain = true;
-      return;
-    }
-    _checking = true;
-    try {
-      final current = await _plugin.getActiveNotifications();
+  Future<void> _observe([List? snapshot]) {
+    final captured = DateTime.now().millisecondsSinceEpoch;
+    return _observations = _observations.then((_) async {
       if (_recipient('notification_posted') != this) return;
-      final ids = current.map((n) => n.id).toSet();
+      final rows = snapshot ??
+          (await _plugin.getActiveNotifications()).map((n) => {
+            'id': n.id, 'title': n.title, 'body': n.body, 'payload': n.payload,
+          }).toList();
+      if (_recipient('notification_posted') != this) return;
+      final ids = rows.map((n) => n['id']).toSet();
       _observed.removeWhere((id, _) => !ids.contains(id));
-      for (final n in current) {
-        if (n.id == null) continue;
-        final event = {'response_type': 'notificationPosted', 'notification_id': n.id,
-          'title': n.title, 'body': n.body, 'payload': n.payload};
-        final fingerprint = jsonEncode(event);
-        if (_observed[n.id] == fingerprint) continue;
-        final encoded = await _persist(event);
-        _observed[n.id!] = fingerprint;
-        _emitEncoded(encoded);
+      for (final n in rows) {
+        final id = n['id'];
+        if (id is! int) continue;
+        final fingerprint = jsonEncode([n['title'] ?? '', n['body'] ?? '', n['payload']]);
+        if (_observed[id] == fingerprint) continue;
+        final encoded = await _persist({
+          'response_type': 'notificationPosted', 'notification_id': id,
+          'title': n['title'], 'body': n['body'], 'payload': n['payload'],
+          'observed_at_ms': captured,
+        });
+        _observed[id] = fingerprint;
+        _recipient('notification_posted')?._emitEncoded(encoded);
       }
-    } catch (error) {
+    }).catchError((Object error) {
       debugPrint('Notification observation failed: $error');
-    } finally {
-      _checking = false;
-      if (_observeAgain) {
-        _observeAgain = false;
-        _queueObservation();
-      }
-    }
+    });
   }
 
   @override
@@ -196,7 +191,12 @@ class NotificationsService extends FletService with _NotificationMethods {
     super.init();
     _services.add(this);
     _bridge.setMethodCallHandler((call) async {
-      if (call.method == 'changed') _queueObservation();
+      if (call.method == 'changed') {
+        if (call.arguments is List) {
+          unawaited(_recipient('notification_posted')?._observe(call.arguments as List));
+        }
+        _queueObservation();
+      }
     });
     _outcomes.setMethodCallHandler((call) async {
       if (call.method == 'replay' && _services.isNotEmpty) _services.last._wake();
@@ -409,6 +409,9 @@ class NotificationsService extends FletService with _NotificationMethods {
     if (name == 'worker_bridge') {
       if (!await _ensureInitialized() || !await _registerWorker()) return 'error:Worker unavailable';
       return 'ok';
+    }
+    if (name == 'cancel' || name == 'cancel_all') {
+      await _recipient('notification_posted')?._observe();
     }
     final result = await super._onMethod(name, args);
     if (result == 'ok') {

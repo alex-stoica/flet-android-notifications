@@ -14,8 +14,9 @@ uv.lock
 # Secrets
 .env
 
-# IDE / tool config
-.claude/
+# Settings
+/.*/
+!/.github/
 
 # Local dev notes
 insights/

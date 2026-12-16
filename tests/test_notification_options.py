@@ -102,3 +102,30 @@ def test_worker_scheduler_forwards_calls_and_closes_on_disconnect():
     ]
     writer.close.assert_called_once()
     writer.wait_closed.assert_awaited_once()
+
+
+@pytest.mark.parametrize("method,extra", METHODS)
+def test_id_overflow(method, extra):
+    with pytest.raises(ValueError):
+        asyncio.run(getattr(FletAndroidNotifications(), method)(2**31, "A", "B", **extra))
+
+
+@pytest.mark.parametrize("invalid", [
+    {"progress": 3, "max_progress": 2}, {"max_progress": -1}, {"timeout_after": -1},
+    {"actions": [{"id": "a", "title": "A"}, {"id": "a", "title": "B"}]},
+])
+def test_shared_validation(invalid):
+    with pytest.raises(ValueError):
+        asyncio.run(FletAndroidNotifications().show_notification(1, "A", "B", **invalid))
+
+
+@pytest.mark.parametrize("notification_id", [-2**31 - 1, True])
+def test_invalid_cancel_id(notification_id):
+    with pytest.raises(ValueError):
+        asyncio.run(FletAndroidNotifications().cancel(notification_id))
+
+
+@pytest.mark.parametrize("duration", [-1, 59.9, True, float("nan"), float("inf"), 1e30])
+def test_invalid_duration(duration):
+    with pytest.raises(ValueError):
+        asyncio.run(FletAndroidNotifications().periodically_show_with_duration(7, "A", "B", duration))

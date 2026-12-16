@@ -606,6 +606,30 @@ void main() {
     expect(control.events.length, 2);
   });
 
+  test('short notification survives removal before the next refresh', () async {
+    const bridge = MethodChannel('flet_android_notifications/bridge');
+    control = PostedControl();
+    native = (call) async {
+      if (call.method == 'getActiveNotifications') return [];
+      if (call.method == 'getNotificationAppLaunchDetails') return null;
+      return true;
+    };
+    service = NotificationsService(control: control)..init();
+    await invoke('are_notifications_enabled');
+    final active = [{'id': 808, 'title': 'Brief'}];
+    for (final rows in [active, active, []]) {
+      await binding.defaultBinaryMessenger.handlePlatformMessage(
+        bridge.name,
+        const StandardMethodCodec().encodeMethodCall(MethodCall('changed', rows)),
+        (_) {},
+      );
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 280));
+    final event = jsonDecode(control.events.single);
+    expect(event['notification_id'], 808);
+    expect(event['observed_at_ms'], isA<int>());
+  });
+
   test('observation coalesces native signals and sleeps when idle', () async {
     const bridge = MethodChannel('flet_android_notifications/bridge');
     final subscriptions = <bool>[];

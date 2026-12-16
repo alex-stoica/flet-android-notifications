@@ -1,11 +1,14 @@
 name: compatibility
 
 on:
+  workflow_call:
   push:
     branches: [master]
     paths:
       - "**/*.py"
       - "**/*.dart"
+      - "**/*.java"
+      - "**/AndroidManifest.xml"
       - "**/pubspec.yaml"
       - "**/pyproject.toml"
       - ".github/workflows/compatibility.yml"
@@ -14,6 +17,8 @@ on:
     paths:
       - "**/*.py"
       - "**/*.dart"
+      - "**/*.java"
+      - "**/AndroidManifest.xml"
       - "**/pubspec.yaml"
       - "**/pyproject.toml"
       - ".github/workflows/compatibility.yml"

@@ -157,10 +157,10 @@ await notifications.schedule_notification(
 )
 ```
 
-Naive datetimes use the supplied `time_zone`. Aware datetimes preserve the instant.
-Calendar repeats follow the named zone (UTC by default), even when the device changes zones.
-One-offs preserve their instant. Intervals measure elapsed time.
-Recreate legacy repeats after upgrading because earlier versions omitted the zone.
+Naive repeats use `time_zone` or UTC, independent of host and device.
+Aware times preserve instants. Repeats follow named zones, otherwise UTC.
+Naive one-offs default to host time. Intervals measure elapsed time.
+Recreate legacy repeats missing their zone.
 
 ## Foreground service
 
@@ -249,7 +249,7 @@ style=MessagingStyle(
 | `show_notification(id, title, body, ...)` | show immediately |
 | `schedule_notification(id, title, body, scheduled_time, ...)` | schedule via AlarmManager |
 | `periodically_show(id, title, body, repeat_interval, ...)` | repeat every minute, hour, day or week |
-| `periodically_show_with_duration(id, title, body, duration_seconds, ...)` | repeat at custom intervals |
+| `periodically_show_with_duration(id, title, body, duration_seconds, ...)` | intervals ≥60s |
 | `start_foreground_service(id, title, body, ...)` | start service with persistent notification |
 | `stop_foreground_service()` | stop service and remove notification |
 | `cancel(notification_id)` | cancel one notification |
@@ -334,7 +334,7 @@ Python app → FletAndroidNotifications (ft.Service)
 
 `flet build apk` adds `flutter/` as a path dependency. Android routes worker and app
 schedules through the main process to prevent stale writes from restoring alarms.
-`on_notification_posted` uses events instead of polling.
+`on_notification_posted` observes via events.
 
 ## Building this repo's demo
 
