@@ -126,7 +126,9 @@ public final class NotificationBridge implements FlutterPlugin {
     }
 
     static ByteBuffer error(Exception e) {
-        return codec.encodeErrorEnvelope("notification_bridge", e.toString(), null);
+        String code = e instanceof java.net.SocketTimeoutException ? "bridge_timeout"
+            : e instanceof java.io.IOException ? "bridge_disconnected" : "notification_bridge";
+        return codec.encodeErrorEnvelope(code, e.getClass().getSimpleName(), null);
     }
 
     private static void exchange(Context context, Uri uri, byte[] request, BinaryMessenger.BinaryReply reply) {

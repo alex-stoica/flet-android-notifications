@@ -87,8 +87,13 @@ def patch_manifest_file(
     return True
 
 
+def _active_gradle(text):
+    return re.sub(r'("(?:\\.|[^"\\])*"|\x27(?:\\.|[^\x27\\])*\x27)|//[^\n]*|/\*[\s\S]*?\*/',
+                  lambda m: m[0] if m[1] else " " * len(m[0]), text)
+
+
 def _insert_after_first(text: str, marker: str, addition: str) -> str:
-    index = text.find(marker)
+    index = _active_gradle(text).find(marker)
     if index == -1:
         raise ValueError(f"cannot find marker {marker!r}")
     insert_at = index + len(marker)
@@ -100,19 +105,19 @@ def patch_gradle_file(gradle_path: str | Path) -> bool:
     text = path.read_text(encoding="utf-8")
     patched = text
 
-    code = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", "", text)
+    code = _active_gradle(text)
     for option in ("isCoreLibraryDesugaringEnabled", "multiDexEnabled"):
         if re.search(rf"\b{option}\s*=\s*false\b", code):
             raise ValueError(f"{option} is disabled in {path}")
 
     if "isCoreLibraryDesugaringEnabled" not in code:
-        if "compileOptions {" in patched:
+        if "compileOptions {" in code:
             patched = _insert_after_first(
                 patched,
                 "compileOptions {",
                 "\n        isCoreLibraryDesugaringEnabled = true",
             )
-        elif "android {" in patched:
+        elif "android {" in code:
             patched = _insert_after_first(
                 patched,
                 "android {",
@@ -122,7 +127,7 @@ def patch_gradle_file(gradle_path: str | Path) -> bool:
             raise ValueError(f"cannot find android or compileOptions block in {path}")
 
     if "multiDexEnabled" not in code:
-        if "defaultConfig {" in patched:
+        if "defaultConfig {" in code:
             patched = _insert_after_first(
                 patched,
                 "defaultConfig {",
@@ -131,14 +136,8 @@ def patch_gradle_file(gradle_path: str | Path) -> bool:
         else:
             raise ValueError(f"cannot find defaultConfig block in {path}")
 
-    if DESUGAR_DEPENDENCY not in patched:
-        if "dependencies {}" in patched:
-            patched = patched.replace(
-                "dependencies {}",
-                f"dependencies {{\n    {DESUGAR_DEPENDENCY}\n}}",
-                1,
-            )
-        elif "dependencies {" in patched:
+    if DESUGAR_DEPENDENCY not in code:
+        if "dependencies {" in code:
             patched = _insert_after_first(
                 patched,
                 "dependencies {",

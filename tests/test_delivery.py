@@ -67,6 +67,19 @@ def test_typed_queries_roundtrip_and_reject_bad_inventory():
     assert json.loads(json.dumps(result)) == raw
 
 
+def test_completed_handler_survives_update_failure_and_serial_redelivery(monkeypatch):
+    handler = AsyncMock()
+    client = app(monkeypatch, handler)
+    client.page.session.after_event.side_effect = RuntimeError("update")
+    event = '{"event_id":"completed"}'
+    asyncio.run(client._trigger_event("notification_tap", event))
+    client.ack_notification.assert_not_awaited()
+    for _ in range(2):
+        asyncio.run(client._trigger_event("notification_tap", event))
+    handler.assert_awaited_once()
+    assert client.ack_notification.await_count == 2
+
+
 def test_ack_only_after_handler_success(monkeypatch):
     event = json.dumps({"event_id": "id"})
     handler = AsyncMock(side_effect=ValueError())
@@ -155,6 +168,22 @@ def test_dynamic_disconnect_requests_worker_retry(monkeypatch):
     with patch.object(asyncio, "open_unix_connection", AsyncMock(side_effect=ConnectionError()), create=True):
         with pytest.raises(Retry):
             asyncio.run(render_notification(item))
+    from contextlib import asynccontextmanager
+
+    native = AsyncMock()
+
+    @asynccontextmanager
+    async def connected():
+        yield native
+
+    monkeypatch.setattr(sys.modules[render_notification.__module__], "background_scheduler", connected)
+    native.show_notification.side_effect = NotificationError("bridge_timeout")
+    with pytest.raises(Retry):
+        asyncio.run(render_notification(item))
+    item.attempt = 2
+    native.get_active_notifications.return_value = [ActiveNotification(id=7, title="Title", body="Body")]
+    asyncio.run(render_notification(item))
+    native.show_notification.assert_awaited_once()
     render.side_effect = ValueError()
     with pytest.raises(ValueError):
         asyncio.run(render_notification(item))

@@ -54,7 +54,7 @@ public final class NotificationProvider extends ContentProvider {
                 }
             });
             ByteBuffer reply = results.poll(25, TimeUnit.SECONDS);
-            if (reply == null) throw new IOException("Notification timeout");
+            if (reply == null) reply = NotificationBridge.error(new java.net.SocketTimeoutException());
             reply.flip();
             byte[] response = new byte[reply.remaining()];
             reply.get(response);

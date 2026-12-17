@@ -93,10 +93,10 @@ def on_tap(e: NotificationTapEvent):
 notifications = FletAndroidNotifications(on_notification_tap=on_tap)
 ```
 
-Body taps have `action_id=""`. Inline replies use `e.input`. Raw JSON remains in `e.data`.
+Body tap `action_id=""`. Replies `e.input`. JSON `e.data`.
 
-Register callbacks at creation. Await writes before returning (ACK).
-Deduplicate by `event_id`. In-app retries double from 5s to 5min until ACK.
+Register upfront. Await writes before ACK. Deduplicate by `event_id`.
+Retries double (5s–5min). After 24 attempts, `replay_notifications(include_failed=True)` retries up to 256 parked events.
 For headless actions, swipes and dynamic content, install `flet-android-notifications[background]` and define `jobs.handle(item)`.
 
 ### Action buttons and inline replies
@@ -157,14 +157,14 @@ await notifications.schedule_notification(
 )
 ```
 
-Naive repeats without `time_zone` warn and use UTC.
+Naive repeats require `time_zone`.
 Aware times preserve instants. Repeats follow named zones, otherwise UTC.
 Naive one-offs default to host time. Intervals measure elapsed time.
 Recreate legacy repeats missing their zone.
 
 ## Foreground service
 
-A native foreground service shows a notification. Python work may still stop when Android kills the app.
+Foreground notifications cannot keep Python running after process death.
 
 ```python
 await notifications.start_foreground_service(

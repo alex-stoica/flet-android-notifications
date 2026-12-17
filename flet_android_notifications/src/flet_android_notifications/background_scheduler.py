@@ -5,7 +5,7 @@ import inspect
 from importlib import import_module
 from contextlib import asynccontextmanager
 
-from .flet_android_notifications import FletAndroidNotifications
+from .flet_android_notifications import FletAndroidNotifications, NotificationError
 
 
 class _WorkerNotifications(FletAndroidNotifications):
@@ -70,8 +70,21 @@ async def render_notification(item):
     if content is not None:
         try:
             async with background_scheduler() as client:
-                result = await client.show_notification(item.payload["notification_id"], **content)
+                nid = item.payload["notification_id"]
+                if item.attempt > 1:
+                    active = await client.get_active_notifications()
+                    if any(row.id == nid and row.tag == content.get("tag")
+                           and row.get("title") == content.get("title")
+                           and row.get("body") == content.get("body") for row in active):
+                        return
+                result = await client.show_notification(nid, **content)
                 if result != "ok":
                     raise RetryWork("Missing notification confirmation")
+        except NotificationError as exc:
+            detail = str(exc).lower()
+            if any(code in detail for code in ("notification_bridge eof", "bridge_timeout", "bridge_disconnected", "eofexception",
+                                               "deadobjectexception", "notification timeout", "broken pipe")):
+                raise RetryWork("Notification bridge unavailable") from exc
+            raise
         except (OSError, json.JSONDecodeError) as exc:
             raise RetryWork("Notification scheduler disconnected") from exc

@@ -742,6 +742,30 @@ void main() {
     expect(reads, 3);
   });
 
+  test('failed responses wait for explicit replay after 24 attempts', () async {
+    await runZoned(() async {
+      service.init();
+      await invoke('are_notifications_enabled');
+      await tap(1011);
+      final prefs = await SharedPreferences.getInstance();
+      for (var i = 0; i < 200; i++) {
+        if (prefs.getKeys().any((k) => k.startsWith('flet_android_notifications_failed_'))) break;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(control.events.length, 24);
+      await invoke('replay_notifications', {});
+      expect(control.events.length, 24);
+      await invoke('replay_notifications', {'include_failed': true});
+      expect(control.events.length, 25);
+      await invoke('ack_notification', {'event_id': jsonDecode(control.events.last)['event_id']});
+    }, zoneSpecification: ZoneSpecification(createTimer: (self, parent, zone, delay, callback) {
+      if (const [5, 10, 20, 40, 80, 160, 300].contains(delay.inSeconds)) {
+        delay = const Duration(milliseconds: 10);
+      }
+      return parent.createTimer(zone, delay, callback);
+    }));
+  });
+
   test('retry survives 35 seconds, caps delay and stops at ACK', () async {
     final delays = <int>[];
     final retry = Completer<void>();

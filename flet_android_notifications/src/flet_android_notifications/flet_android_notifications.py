@@ -5,7 +5,6 @@ import asyncio
 import inspect
 import json
 import logging
-import warnings
 from flet.controls.context import _context_page, context
 from flet.controls.control_event import EventHandler
 from flet.utils.object_model import get_param_count
@@ -552,24 +551,28 @@ class FletAndroidNotifications(ft.Service):
         if not isinstance(delivery, str) or not delivery:
             return await super()._trigger_event(event_name, event_data, event)
         running = self.__dict__.setdefault("_delivering", set())
+        handled = self.__dict__.setdefault("_handled", {})
         if delivery in running:
             return
         running.add(delivery)
         try:
+            if delivery in handled:
+                await self.ack_notification(delivery)
+                return
             allowed = self.before_event(event)
             if allowed is not None and not allowed:
                 return
             handler = getattr(self, f"on_{event_name}", None)
             if not callable(handler):
                 return
-            await self._deliver(handler, event)
+            await self._deliver(handler, event, handled, delivery)
             await self.ack_notification(delivery)
         except Exception:
             logging.getLogger(__name__).exception("Unacknowledged notification %s", delivery)
         finally:
             running.discard(delivery)
 
-    async def _deliver(self, handler, event):
+    async def _deliver(self, handler, event, handled, delivery):
         page = self.page
         token = _context_page.set(page)
         try:
@@ -586,6 +589,9 @@ class FletAndroidNotifications(ft.Service):
                 for _ in result:
                     await session.after_event(session.index.get(self._i))
                     await asyncio.sleep(0)
+            handled[delivery] = None
+            if len(handled) > 1024:
+                handled.pop(next(iter(handled)))
             await session.after_event(session.index.get(self._i))
         finally:
             _context_page.reset(token)
@@ -594,8 +600,9 @@ class FletAndroidNotifications(ft.Service):
         return self._check_error(await self._invoke_method(
             method_name="ack_notification", arguments={"event_id": event_id}))
 
-    async def replay_notifications(self):
-        return self._check_error(await self._invoke_method(method_name="replay_notifications"))
+    async def replay_notifications(self, *, include_failed=False):
+        options = {"arguments": {"include_failed": True}} if include_failed else {}
+        return self._check_error(await self._invoke_method(method_name="replay_notifications", **options))
 
     async def schedule_dynamic(self, notification_id, renderer, payload=None, *, delay_seconds=0,
                                unique_name=None, calendar=None, **options):
@@ -805,11 +812,7 @@ class FletAndroidNotifications(ft.Service):
         else:
             time_zone = getattr(scheduled_time.tzinfo, "key", None) or "UTC"
             if match_date_time_components is not None and scheduled_time.utcoffset() is None:
-                warnings.warn(
-                    "Naive recurrence uses UTC. Pass time_zone for local wall time.",
-                    UserWarning, stacklevel=2,
-                )
-                scheduled_time = scheduled_time.replace(tzinfo=timezone.utc)
+                raise ValueError("Recurring alarms require time_zone or an aware datetime")
         epoch_ms = int(scheduled_time.timestamp() * 1000)
         result = await self._invoke_method(
             method_name="schedule_notification",

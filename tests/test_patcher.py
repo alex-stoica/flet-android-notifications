@@ -159,8 +159,12 @@ def test_gradle_enables_desugaring_multidex_and_dependency(tmp_path):
 
 def test_gradle_idempotent(tmp_path):
     g = tmp_path / "build.gradle.kts"
-    g.write_text(GRADLE, encoding="utf-8")
+    comment = '/* compileOptions {} */\n// coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")\n'
+    g.write_text(comment + GRADLE, encoding="utf-8")
     assert patch_gradle_file(g) is True
+    assert g.read_text(encoding="utf-8").startswith(comment)
+    active = g.read_text(encoding="utf-8")[len(comment):]
+    assert "isCoreLibraryDesugaringEnabled = true" in active and "coreLibraryDesugaring(" in active
     after_first = g.read_text(encoding="utf-8")
     assert patch_gradle_file(g) is False
     assert g.read_text(encoding="utf-8") == after_first

@@ -3,7 +3,7 @@ import 'dart:isolate';
 import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'scheduler_stub.dart' if (dart.library.io) 'scheduler_socket.dart';
 import 'dart:convert';
-import 'dart:math' show Random;
+import 'dart:math' show Random, max;
 import 'dart:typed_data' show Int64List;
 import 'dart:ui' show Color, DartPluginRegistrant, IsolateNameServer, PluginUtilities;
 import 'package:flutter/services.dart';
@@ -26,6 +26,7 @@ Map<String, dynamic> _notificationResponseToMap(NotificationResponse response) =
       "response_type": response.notificationResponseType.name,
     };
 
+const _failedPrefix = 'flet_android_notifications_failed_';
 const _portName = 'flet_android_notifications_events';
 
 const _bridge = MethodChannel('flet_android_notifications/bridge');
@@ -335,8 +336,25 @@ class NotificationsService extends FletService with _NotificationMethods {
           final prefs = await SharedPreferences.getInstance();
           await prefs.reload();
           if (_retries[id] != timer) return;
-          if (!prefs.containsKey('$_backgroundResponsePrefix$id')) {
+          final key = '$_backgroundResponsePrefix$id';
+          if (!prefs.containsKey(key)) {
             _retries.remove(id);
+            return;
+          }
+          if (attempt >= 24) {
+            final failed = '$_failedPrefix$id';
+            if (!await prefs.setString(failed, encoded)) throw StateError('Queue write failed');
+            if (_retries[id] != timer) {
+              if (!prefs.containsKey(key)) await prefs.remove(failed);
+              return;
+            }
+            if (!await prefs.remove(key)) throw StateError('Queue move failed');
+            _retries.remove(id);
+            final keys = prefs.getKeys().where((k) => k.startsWith(_failedPrefix)).toList()..sort();
+            for (final old in keys.take(max(0, keys.length - 256))) {
+              await prefs.remove(old);
+            }
+            debugPrint('Notification response parked after 24 attempts');
             return;
           }
         }
@@ -389,12 +407,24 @@ class NotificationsService extends FletService with _NotificationMethods {
           : await prefs.remove('$_backgroundResponsePrefix$id');
       if (saved != true) return 'error:ACK failed';
       _retries.remove(id)?.cancel();
+      if (prefs.containsKey('$_failedPrefix$id')) await prefs.remove('$_failedPrefix$id');
       return 'ok';
     }
     if (name == 'replay_notifications') {
       if (!await _ensureInitialized()) return 'error:Initialization failed';
       final replay = _replayPending.then((_) async {
         if (_services.isEmpty) return;
+        if (args is Map && args['include_failed'] == true) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.reload();
+          for (final key in prefs.getKeys().where((k) => k.startsWith(_failedPrefix))) {
+            final id = key.substring(_failedPrefix.length);
+            final encoded = prefs.getString(key);
+            if (encoded != null && await prefs.setString('$_backgroundResponsePrefix$id', encoded)) {
+              await prefs.remove(key);
+            }
+          }
+        }
         _resetRetries();
         await _services.last._replayResponses();
       });
@@ -1474,6 +1504,8 @@ mixin _NotificationMethods {
           return "ok";
       }
       throw ArgumentError('unknown method: $name');
+    } on PlatformException catch (error) {
+      return "error:${error.code}: ${error.message}";
     } catch (e) {
       return "error:${e.runtimeType}: $e";
     }
