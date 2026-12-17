@@ -78,25 +78,25 @@ Fix all errors except missing desugaring before patching. Repatch after regenera
 
 [More examples](https://github.com/alex-stoica/flet-android-notifications/tree/master/examples).
 
-Demo `uv sync` uses this checkout. Refresh the ignored lockfile with
-`uv lock --upgrade-package flet`. With compatible Flutter on `PATH`,
+Demo `uv sync` uses local sources. Update the ignored lockfile via
+`uv lock --upgrade-package flet`. With Flutter on `PATH`,
 `uv run --with flet-cli python build.py` builds, patches and installs.
 
 ## Actions and taps
 
 ```python
-import json
+from flet_android_notifications import FletAndroidNotifications, NotificationTapEvent
 
-def on_tap(e):
-    data = json.loads(e.data)  # {"payload": "...", "action_id": "..."}
+def on_tap(e: NotificationTapEvent):
+    print(e.action_id, e.payload, e.input)
 
 notifications = FletAndroidNotifications(on_notification_tap=on_tap)
 ```
 
-`action_id=""` identifies body taps. Inline replies supply `data["input"]`.
+Body taps have `action_id=""`. Inline replies use `e.input`. Raw JSON remains in `e.data`.
 
-Register callbacks at creation. Await writes before returning to acknowledge delivery.
-Deduplicate by `event_id`. While the app runs, retries start at 5 seconds and double to 5 minutes until acknowledged.
+Register callbacks at creation. Await writes before returning (ACK).
+Deduplicate by `event_id`. In-app retries double from 5s to 5min until ACK.
 For headless actions, swipes and dynamic content, install `flet-android-notifications[background]` and define `jobs.handle(item)`.
 
 ### Action buttons and inline replies
@@ -157,7 +157,7 @@ await notifications.schedule_notification(
 )
 ```
 
-Naive repeats use `time_zone` or UTC, independent of host and device.
+Naive repeats without `time_zone` warn and use UTC.
 Aware times preserve instants. Repeats follow named zones, otherwise UTC.
 Naive one-offs default to host time. Intervals measure elapsed time.
 Recreate legacy repeats missing their zone.
@@ -183,7 +183,7 @@ await notifications.stop_foreground_service()
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `start_type` | `str` | `"start_sticky"` | `start_sticky`, `start_not_sticky`, `start_sticky_compatibility`, `start_redeliver_intent` |
+| `start_type` | `str` | `"start_not_sticky"` | `start_not_sticky`, `start_redeliver_intent` |
 | `foreground_service_types` | `list[str]\|None` | `None` | e.g. `["special_use"]`, `["location"]`, `["media_playback"]` |
 | `when` | `datetime\|None` | `None` | Timestamp or timer base. Defaults to now. Naive values use local time. |
 | `show_when` | `bool` | `True` | Show timestamp or timer |
@@ -194,7 +194,7 @@ Since 0.11.0, native timers preserve timestamp defaults without forks or custom 
 Other options match `show_notification`.
 
 - Android requires a nonzero `notification_id`.
-- Only `stop_foreground_service()` removes this notification. Both cancel methods leave it active.
+- Only `stop_foreground_service()` removes this notification. Cancellation leaves it active.
 - Declare `FOREGROUND_SERVICE` and the type permission (e.g. `FOREGROUND_SERVICE_SPECIAL_USE`).
 
 Since 0.12.0, configure services explicitly.
@@ -223,7 +223,7 @@ from flet_android_notifications import (
 # expandable long text
 style=BigTextStyle("Full text here...", content_title="Expanded title")
 
-# full-width image when expanded
+# Full-width via image_bytes
 style=BigPictureStyle(drawable_resource="splash")
 
 # list of lines
@@ -246,22 +246,23 @@ style=MessagingStyle(
 
 | Method | Description |
 |---|---|
-| `show_notification(id, title, body, ...)` | show immediately |
-| `schedule_notification(id, title, body, scheduled_time, ...)` | schedule via AlarmManager |
-| `periodically_show(id, title, body, repeat_interval, ...)` | repeat every minute, hour, day or week |
+| `show_notification(id, title, body, tag=None, ...)` | immediate. Unique IDs for taps/actions |
+| `schedule_notification(id, title, body, scheduled_time, ...)` | AlarmManager |
+| `periodically_show(id, title, body, repeat_interval, ...)` | minutely, hourly, daily, weekly |
 | `periodically_show_with_duration(id, title, body, duration_seconds, ...)` | intervals ≥60s |
-| `start_foreground_service(id, title, body, ...)` | start service with persistent notification |
-| `stop_foreground_service()` | stop service and remove notification |
-| `cancel(notification_id)` | cancel one notification |
-| `cancel_all()` | cancel all notifications |
+| `start_foreground_service(id, title, body, ...)` | start service + persistent notification |
+| `stop_foreground_service()` | stop service, remove notification |
+| `cancel(notification_id, tag=None)` | by ID. Tagged targets display only |
+| `cancel_all()` | active + scheduled |
+| `cancel_all_pending()` | scheduled only |
 
 ### Query methods
 
 | Method | Returns |
 |---|---|
-| `get_active_notifications()` | `list[dict]` — currently displayed (id, title, body, channel_id, payload) |
-| `get_pending_notifications()` | `list[dict]` — scheduled/periodic (id, title, body, payload) |
-| `get_notification_app_launch_details()` | `dict` with `did_notification_launch_app` and the launching tap's `notification_response` |
+| `get_active_notifications()` | `list[ActiveNotification]` — id, title, body, channel_id, tag? |
+| `get_pending_notifications()` | `list[PendingNotification]` — id, title, body, payload |
+| `get_notification_app_launch_details()` | `NotificationLaunchDetails` — did_notification_launch_app, notification_response |
 
 ### Permissions and status
 
@@ -286,9 +287,9 @@ Sound, vibration and importance require a new channel ID or user changes via
 
 | Method | Description |
 |---|---|
-| `create_notification_channel(channel_id, channel_name, ...)` | create/configure a channel up front (sound, importance, vibration, bypass_dnd, group_id, …) |
+| `create_notification_channel(channel_id, channel_name, ...)` | preconfigure sound, importance, vibration, bypass_dnd, group_id |
 | `delete_notification_channel(channel_id)` | delete a channel |
-| `get_notification_channels()` | `list[dict]` — id, name, description, importance, play_sound, enable_vibration, bypass_dnd, show_badge |
+| `get_notification_channels()` | `list[NotificationChannel]` — id, name, description, importance, play_sound, enable_vibration, bypass_dnd, show_badge |
 | `create_notification_channel_group(group_id, name, ...)` | create a channel group |
 | `delete_notification_channel_group(group_id)` | delete a channel group and its channels |
 
@@ -301,7 +302,7 @@ for types, defaults, scheduling modes, and method-specific exceptions.
 ## Custom resources
 
 - **Small icons**: vector drawable XML in `res/drawable/` (24dp, white on transparent)
-- **Sounds**: audio files in `res/raw/`, reference by name without extension: `sound="alert_tone"`
+- **Sound** — `sound="alert_tone"` (res/raw stem) or `sound_uri="content://settings/system/notification_sound"`
 
 Prevent resource stripping with `res/raw/keep.xml`.
 
@@ -311,7 +312,7 @@ Prevent resource stripping with `res/raw/keep.xml`.
     tools:keep="@raw/*,@drawable/ic_*" />
 ```
 
-Changing the default sound requires a new `channel_id`.
+New sound defaults require a new `channel_id`.
 
 ## Device rendering
 

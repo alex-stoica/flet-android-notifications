@@ -2,23 +2,102 @@ import asyncio
 import json
 from unittest.mock import AsyncMock, Mock, patch
 
-import flet as ft
-from flet_android_notifications import FletAndroidNotifications, background_scheduler
+from types import SimpleNamespace
+import sys
+import pytest
+from flet_android_notifications import (
+    ActiveNotification, FletAndroidNotifications, NotificationChannel,
+    NotificationDismissedEvent, NotificationError, NotificationLaunchDetails,
+    NotificationPostedEvent, NotificationResponse, NotificationTapEvent,
+    PendingNotification, background_scheduler,
+)
 
 
-def test_ack_only_after_handler_success():
-    client = FletAndroidNotifications(on_notification_tap=lambda e: None)
+def app(monkeypatch, handler):
+    client = FletAndroidNotifications(on_notification_tap=handler)
+    page = SimpleNamespace(session=SimpleNamespace(after_event=AsyncMock(), index={}))
+    monkeypatch.setattr(FletAndroidNotifications, "page", page)
     client.ack_notification = AsyncMock()
-    with patch.object(ft.Service, "_trigger_event", new_callable=AsyncMock) as trigger:
-        event = json.dumps({"event_id": "id"})
-        trigger.side_effect = ValueError()
-        with patch("logging.Logger.exception") as logged:
-            asyncio.run(client._trigger_event("notification_tap", event))
-        logged.assert_called_once()
-        client.ack_notification.assert_not_awaited()
-        trigger.side_effect = None
+    return client
+
+
+def test_typed_events_keep_raw_data_and_ack(monkeypatch):
+    received = []
+    client = app(monkeypatch, received.append)
+    client.on_notification_dismissed = client.on_notification_posted = received.append
+    for name, cls, fields in [
+        ("tap", NotificationTapEvent, {"action_id": "read", "input": "text"}),
+        ("dismissed", NotificationDismissedEvent, {"response_type": "notificationDismissed"}),
+        ("posted", NotificationPostedEvent, {"tag": "news", "title": "Title", "observed_at_ms": 99}),
+    ]:
+        raw = json.dumps(dict(fields, notification_id=5, event_id=name, payload="opaque",
+                              control="invalid", future_key=1))
+        asyncio.run(client._trigger_event("notification_" + name, raw))
+        event = received[-1]
+        assert isinstance(event, cls) and event.data == raw and event.control is client
+        assert event.notification_id == 5 and event.payload == "opaque"
+        assert all(getattr(event, k) == v for k, v in fields.items())
+        client.ack_notification.assert_awaited_with(name)
+    asyncio.run(client._trigger_event("notification_tap", '{"notification_id":0}'))
+    assert isinstance(received[-1], NotificationTapEvent) and received[-1].notification_id == 0
+    assert client.ack_notification.await_count == 3
+
+
+def test_typed_queries_roundtrip_and_reject_bad_inventory():
+    client = FletAndroidNotifications()
+    for method, cls, row in [
+        (client.get_active_notifications, ActiveNotification, {"id": 8, "tag": "mail"}),
+        (client.get_pending_notifications, PendingNotification, {"id": 8, "payload": "{}"}),
+        (client.get_notification_channels, NotificationChannel, {"id": "test", "name": "Test"}),
+    ]:
+        client._invoke_method = AsyncMock(return_value=json.dumps([row]))
+        item, = asyncio.run(method())
+        assert isinstance(item, cls) and item.id == item["id"] and item == row
+        item["id"] = row["id"] * 2
+        assert item.id == item["id"]
+        client._invoke_method.return_value = '[{"id":true}]'
+        with pytest.raises(NotificationError):
+            asyncio.run(method())
+    raw = {"did_notification_launch_app": True, "notification_response": {"action_id": "read"}}
+    client._invoke_method = AsyncMock(return_value=json.dumps(raw))
+    result = asyncio.run(client.get_notification_app_launch_details())
+    assert isinstance(result, NotificationLaunchDetails) and result.did_notification_launch_app
+    assert isinstance(result.notification_response, NotificationResponse)
+    assert result.notification_response.action_id == "read"
+    assert json.loads(json.dumps(result)) == raw
+
+
+def test_ack_only_after_handler_success(monkeypatch):
+    event = json.dumps({"event_id": "id"})
+    handler = AsyncMock(side_effect=ValueError())
+    client = app(monkeypatch, handler)
+    client.before_event = lambda e: False
+    asyncio.run(client._trigger_event("notification_tap", event))
+    handler.assert_not_awaited()
+    client.ack_notification.assert_not_awaited()
+    client.before_event = lambda e: True
+    with patch("logging.Logger.exception") as logged:
         asyncio.run(client._trigger_event("notification_tap", event))
-        client.ack_notification.assert_awaited_once_with("id")
+    logged.assert_called_once()
+    client.ack_notification.assert_not_awaited()
+    handler.side_effect = None
+    asyncio.run(client._trigger_event("notification_tap", event))
+    assert handler.await_count == 2
+    client.ack_notification.assert_awaited_once_with("id")
+
+
+def test_async_callable_finishes_before_ack(monkeypatch):
+    order = []
+
+    class Handler:
+        async def __call__(self, event):
+            await asyncio.sleep(0)
+            order.append(event.name)
+
+    client = app(monkeypatch, Handler())
+    client.ack_notification.side_effect = order.append
+    asyncio.run(client._trigger_event("notification_tap", '{"event_id":"ack"}'))
+    assert order == ["notification_tap", "ack"]
 
 
 def test_worker_show_and_query(monkeypatch):
@@ -38,29 +117,48 @@ def test_worker_show_and_query(monkeypatch):
         "show_notification", "get_active_notifications"]
 
 
-def test_retry_does_not_overlap_a_slow_handler():
+def test_retry_does_not_overlap_a_slow_handler(monkeypatch):
     async def run():
-        client = FletAndroidNotifications(on_notification_tap=lambda e: None)
-        client.ack_notification = AsyncMock()
         entered, release = asyncio.Event(), asyncio.Event()
 
-        async def hold(*args):
+        async def hold():
             entered.set()
             await release.wait()
 
         event = json.dumps({"event_id": "id"})
-        with patch.object(ft.Service, "_trigger_event", new_callable=AsyncMock) as trigger:
-            trigger.side_effect = hold
-            first = asyncio.create_task(client._trigger_event("notification_tap", event))
-            await asyncio.wait_for(entered.wait(), 1)
-            await asyncio.wait_for(client._trigger_event("notification_tap", event), 1)
-            client.ack_notification.assert_not_awaited()
-            release.set()
-            await first
-            trigger.assert_awaited_once()
-            client.ack_notification.assert_awaited_once_with("id")
+        client = app(monkeypatch, hold)
+        first = asyncio.create_task(client._trigger_event("notification_tap", event))
+        await asyncio.wait_for(entered.wait(), 1)
+        await asyncio.wait_for(client._trigger_event("notification_tap", event), 1)
+        client.ack_notification.assert_not_awaited()
+        release.set()
+        await first
+        client.ack_notification.assert_awaited_once_with("id")
 
     asyncio.run(run())
+
+
+def test_dynamic_disconnect_requests_worker_retry(monkeypatch):
+    from flet_android_notifications.background_scheduler import render_notification
+
+    class Retry(Exception):
+        pass
+
+    monkeypatch.setitem(sys.modules, "flet_android_background",
+                        SimpleNamespace(WorkItem=lambda *args: args, RetryWork=Retry))
+    render = Mock(return_value={"title": "Title", "body": "Body"})
+    monkeypatch.setitem(sys.modules, "renderer", SimpleNamespace(show=render))
+    item = SimpleNamespace(id="job", attempt=1, payload={
+        "renderer": "renderer:show", "data": {}, "notification_id": 7,
+    })
+    monkeypatch.setenv("FLET_NOTIFICATION_SOCKET", "socket")
+    with patch.object(asyncio, "open_unix_connection", AsyncMock(side_effect=ConnectionError()), create=True):
+        with pytest.raises(Retry):
+            asyncio.run(render_notification(item))
+    render.side_effect = ValueError()
+    with pytest.raises(ValueError):
+        asyncio.run(render_notification(item))
+
 
 def test_concurrent_requests_keep_response_order(monkeypatch):
     monkeypatch.setenv("FLET_NOTIFICATION_SOCKET", "worker")

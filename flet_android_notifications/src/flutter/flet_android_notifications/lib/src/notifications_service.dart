@@ -112,7 +112,7 @@ class NotificationsService extends FletService with _NotificationMethods {
   static const _outcomes = MethodChannel('flet_android_background/outcomes');
   bool _workerAvailable = false;
   static final _retries = <String, Timer>{};
-  static final _observed = <int, String>{};
+  static final _observed = <(int, String?), String>{};
   AppLifecycleListener? _lifecycle;
   static Timer? _refresh;
   static bool _watching = false;
@@ -163,22 +163,24 @@ class NotificationsService extends FletService with _NotificationMethods {
       if (_recipient('notification_posted') != this) return;
       final rows = snapshot ??
           (await _plugin.getActiveNotifications()).map((n) => {
-            'id': n.id, 'title': n.title, 'body': n.body, 'payload': n.payload,
+            'id': n.id, 'tag': n.tag, 'title': n.title, 'body': n.body, 'payload': n.payload,
           }).toList();
       if (_recipient('notification_posted') != this) return;
-      final ids = rows.map((n) => n['id']).toSet();
+      final ids = rows.map((n) => (n['id'], n['tag'])).toSet();
       _observed.removeWhere((id, _) => !ids.contains(id));
       for (final n in rows) {
         final id = n['id'];
         if (id is! int) continue;
         final fingerprint = jsonEncode([n['title'] ?? '', n['body'] ?? '', n['payload']]);
-        if (_observed[id] == fingerprint) continue;
+        final key = (id, n['tag'] as String?);
+        if (_observed[key] == fingerprint) continue;
         final encoded = await _persist({
           'response_type': 'notificationPosted', 'notification_id': id,
+          if (key.$2 != null) 'tag': key.$2,
           'title': n['title'], 'body': n['body'], 'payload': n['payload'],
           'observed_at_ms': captured,
         });
-        _observed[id] = fingerprint;
+        _observed[key] = fingerprint;
         _recipient('notification_posted')?._emitEncoded(encoded);
       }
     }).catchError((Object error) {
@@ -416,7 +418,7 @@ class NotificationsService extends FletService with _NotificationMethods {
     final result = await super._onMethod(name, args);
     if (result == 'ok') {
       final observer = _recipient('notification_posted');
-      if (name == 'cancel') _observed.remove(args['id']);
+      if (name == 'cancel') _observed.remove((args['id'], args['tag']));
       if (name == 'cancel_all') _observed.clear();
       if (name == 'show_notification' || name == 'start_foreground_service') {
         await observer?._observe();
@@ -637,14 +639,31 @@ mixin _NotificationMethods {
 
   AndroidBitmap<Object>? _parseActionIcon(String? value, String type) {
     if (value == null) return null;
+    if (type == "bytes") return ByteArrayAndroidBitmap.fromBase64String(value);
     if (type == "file_path") {
       return FilePathAndroidBitmap(value);
     }
     return DrawableResourceAndroidBitmap(value);
   }
 
+  AndroidNotificationSound? _parseSound(Map<String, dynamic> args) {
+    final raw = args['sound'] as String?;
+    final uri = args['sound_uri'] as String?;
+    if (uri == null) {
+      return raw == null ? null : RawResourceAndroidNotificationSound(raw);
+    }
+    final parsed = Uri.tryParse(uri);
+    if (raw != null || parsed == null ||
+        !const {'content', 'android.resource'}.contains(parsed.scheme) ||
+        parsed.host.isEmpty || parsed.path.length < 2) {
+      throw ArgumentError('invalid sound_uri or conflicting sound');
+    }
+    return UriAndroidNotificationSound(uri);
+  }
+
   AndroidBitmap<Object>? _parseLargeIcon(String? value, String type) {
     if (value == null) return null;
+    if (type == "bytes") return ByteArrayAndroidBitmap.fromBase64String(value);
     if (type == "file_path") {
       return FilePathAndroidBitmap(value);
     }
@@ -773,22 +792,11 @@ mixin _NotificationMethods {
       case "big_picture":
         final bitmapType = style["bitmap_type"] as String;
         final bitmapValue = style["bitmap_value"] as String;
-        AndroidBitmap<Object> bitmap;
-        if (bitmapType == "file_path") {
-          bitmap = FilePathAndroidBitmap(bitmapValue);
-        } else {
-          bitmap = DrawableResourceAndroidBitmap(bitmapValue);
-        }
-        AndroidBitmap<Object>? largeIcon;
-        if (style["large_icon_type"] != null) {
-          final iconType = style["large_icon_type"] as String;
-          final iconValue = style["large_icon_value"] as String;
-          if (iconType == "file_path") {
-            largeIcon = FilePathAndroidBitmap(iconValue);
-          } else {
-            largeIcon = DrawableResourceAndroidBitmap(iconValue);
-          }
-        }
+        final bitmap = _parseLargeIcon(bitmapValue, bitmapType)!;
+        final largeIcon = _parseLargeIcon(
+          style["large_icon_value"] as String?,
+          style["large_icon_type"] as String? ?? "drawable_resource",
+        );
         return BigPictureStyleInformation(
           bitmap,
           contentTitle: style["content_title"] as String?,
@@ -844,12 +852,8 @@ mixin _NotificationMethods {
 
   AndroidServiceStartType _parseServiceStartType(String value) {
     switch (value) {
-      case "start_sticky":
-        return AndroidServiceStartType.startSticky;
       case "start_not_sticky":
         return AndroidServiceStartType.startNotSticky;
-      case "start_sticky_compatibility":
-        return AndroidServiceStartType.startStickyCompatibility;
       case "start_redeliver_intent":
         return AndroidServiceStartType.startRedeliverIntent;
       default:
@@ -887,6 +891,7 @@ mixin _NotificationMethods {
   }
 
   NotificationDetails _buildNotificationDetails({
+    String? tag,
     required String channelId,
     required String channelName,
     required String channelDescription,
@@ -907,7 +912,7 @@ mixin _NotificationMethods {
     AndroidBitmap<Object>? largeIcon,
     Color? color,
     bool colorized = false,
-    String? sound,
+    AndroidNotificationSound? sound,
     bool ongoing = false,
     bool autoCancel = true,
     bool silent = false,
@@ -928,6 +933,7 @@ mixin _NotificationMethods {
     final androidDetails = AndroidNotificationDetails(
       channelId,
       channelName,
+      tag: tag,
       channelDescription: channelDescription,
       importance: importance,
       priority: priority,
@@ -946,7 +952,7 @@ mixin _NotificationMethods {
       largeIcon: largeIcon,
       color: color,
       colorized: colorized,
-      sound: sound != null ? RawResourceAndroidNotificationSound(sound) : null,
+      sound: sound,
       ongoing: ongoing,
       autoCancel: autoCancel,
       silent: silent,
@@ -1028,6 +1034,7 @@ mixin _NotificationMethods {
             a["id"] as int,
             a["title"] as String,
             a["body"] as String,
+            tag: a["tag"] as String?,
             payload: a["payload"] as String,
             channelId: a["channel_id"] as String,
             channelName: a["channel_name"] as String,
@@ -1052,7 +1059,7 @@ mixin _NotificationMethods {
                 a["large_icon_type"] as String? ?? "drawable_resource"),
             color: _parseColor(a["color"] as String?),
             colorized: a["colorized"] as bool? ?? false,
-            sound: a["sound"] as String?,
+            sound: _parseSound(a),
             ongoing: a["ongoing"] as bool? ?? false,
             autoCancel: a["auto_cancel"] as bool? ?? true,
             silent: a["silent"] as bool? ?? false,
@@ -1110,7 +1117,7 @@ mixin _NotificationMethods {
                 a["large_icon_type"] as String? ?? "drawable_resource"),
             color: _parseColor(a["color"] as String?),
             colorized: a["colorized"] as bool? ?? false,
-            sound: a["sound"] as String?,
+            sound: _parseSound(a),
             ongoing: a["ongoing"] as bool? ?? false,
             autoCancel: a["auto_cancel"] as bool? ?? true,
             silent: a["silent"] as bool? ?? false,
@@ -1159,7 +1166,7 @@ mixin _NotificationMethods {
                 a["large_icon_type"] as String? ?? "drawable_resource"),
             color: _parseColor(a["color"] as String?),
             colorized: a["colorized"] as bool? ?? false,
-            sound: a["sound"] as String?,
+            sound: _parseSound(a),
             ongoing: a["ongoing"] as bool? ?? false,
             autoCancel: a["auto_cancel"] as bool? ?? true,
             silent: a["silent"] as bool? ?? false,
@@ -1189,6 +1196,10 @@ mixin _NotificationMethods {
         case "periodically_show_with_duration":
           await _ensureInitialized();
           final a = Map<String, dynamic>.from(args as Map);
+          final durationMs = a["duration_ms"];
+          if (durationMs is! int || durationMs < 60000 || durationMs > 0x7fffffff) {
+            throw ArgumentError('invalid duration_ms');
+          }
           final importance = _parseImportance(a["importance"] as String);
           final rawStyle = a["style"];
           final styleInfo = _parseStyleInformation(
@@ -1217,7 +1228,7 @@ mixin _NotificationMethods {
                 a["large_icon_type"] as String? ?? "drawable_resource"),
             color: _parseColor(a["color"] as String?),
             colorized: a["colorized"] as bool? ?? false,
-            sound: a["sound"] as String?,
+            sound: _parseSound(a),
             ongoing: a["ongoing"] as bool? ?? false,
             autoCancel: a["auto_cancel"] as bool? ?? true,
             silent: a["silent"] as bool? ?? false,
@@ -1238,7 +1249,7 @@ mixin _NotificationMethods {
             title: a["title"] as String,
             body: a["body"] as String,
             notificationDetails: details,
-            repeatDurationInterval: Duration(milliseconds: a["duration_ms"] as int),
+            repeatDurationInterval: Duration(milliseconds: durationMs),
             androidScheduleMode: _parseAndroidScheduleMode(
                 a["schedule_mode"] as String? ?? "inexact_allow_while_idle"),
             payload: a["payload"] as String,
@@ -1279,7 +1290,7 @@ mixin _NotificationMethods {
                 a["large_icon_type"] as String? ?? "drawable_resource"),
             color: _parseColor(a["color"] as String?),
             colorized: a["colorized"] as bool? ?? false,
-            sound: a["sound"] as String?,
+            sound: _parseSound(a),
             ongoing: a["ongoing"] as bool? ?? false,
             autoCancel: a["auto_cancel"] as bool? ?? true,
             silent: a["silent"] as bool? ?? false,
@@ -1323,6 +1334,7 @@ mixin _NotificationMethods {
             "id": n.id,
             "title": n.title ?? "",
             "body": n.body ?? "",
+            if (n.tag != null) "tag": n.tag,
             "channel_id": n.channelId ?? "",
             "payload": n.payload ?? "",
           }).toList();
@@ -1350,7 +1362,17 @@ mixin _NotificationMethods {
         case "cancel":
           await _ensureInitialized();
           final a = Map<String, dynamic>.from(args as Map);
-          await _plugin.cancel(id: a["id"] as int);
+          final tag = a["tag"] as String?;
+          final id = a["id"] as int;
+          if (tag == null) {
+            await _plugin.cancel(id: id);
+          } else {
+            await _bridge.invokeMethod<void>('cancelTagged', {'id': id, 'tag': tag});
+          }
+          return "ok";
+        case "cancel_all_pending":
+          await _ensureInitialized();
+          await _plugin.cancelAllPendingNotifications();
           return "ok";
         case "cancel_all":
           await _ensureInitialized();
@@ -1399,9 +1421,7 @@ mixin _NotificationMethods {
               groupId: a["group_id"] as String?,
               importance: _parseImportance(a["importance"] as String? ?? "default"),
               playSound: a["play_sound"] as bool? ?? true,
-              sound: a["sound"] != null
-                  ? RawResourceAndroidNotificationSound(a["sound"] as String)
-                  : null,
+              sound: _parseSound(a),
               enableVibration: a["enable_vibration"] as bool? ?? true,
               vibrationPattern: a["vibration_pattern"] != null
                   ? Int64List.fromList(
@@ -1463,6 +1483,7 @@ mixin _NotificationMethods {
     int id,
     String title,
     String body, {
+    String? tag,
     required String payload,
     required String channelId,
     required String channelName,
@@ -1484,7 +1505,7 @@ mixin _NotificationMethods {
     AndroidBitmap<Object>? largeIcon,
     Color? color,
     bool colorized = false,
-    String? sound,
+    AndroidNotificationSound? sound,
     bool ongoing = false,
     bool autoCancel = true,
     bool silent = false,
@@ -1505,6 +1526,7 @@ mixin _NotificationMethods {
 
 
     final details = _buildNotificationDetails(
+      tag: tag,
       channelId: channelId,
       channelName: channelName,
       channelDescription: channelDescription,
@@ -1572,7 +1594,7 @@ mixin _NotificationMethods {
     AndroidBitmap<Object>? largeIcon,
     Color? color,
     bool colorized = false,
-    String? sound,
+    AndroidNotificationSound? sound,
     bool ongoing = false,
     bool autoCancel = true,
     bool silent = false,

@@ -100,7 +100,12 @@ def patch_gradle_file(gradle_path: str | Path) -> bool:
     text = path.read_text(encoding="utf-8")
     patched = text
 
-    if "isCoreLibraryDesugaringEnabled" not in patched:
+    code = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", "", text)
+    for option in ("isCoreLibraryDesugaringEnabled", "multiDexEnabled"):
+        if re.search(rf"\b{option}\s*=\s*false\b", code):
+            raise ValueError(f"{option} is disabled in {path}")
+
+    if "isCoreLibraryDesugaringEnabled" not in code:
         if "compileOptions {" in patched:
             patched = _insert_after_first(
                 patched,
@@ -116,7 +121,7 @@ def patch_gradle_file(gradle_path: str | Path) -> bool:
         else:
             raise ValueError(f"cannot find android or compileOptions block in {path}")
 
-    if "multiDexEnabled" not in patched:
+    if "multiDexEnabled" not in code:
         if "defaultConfig {" in patched:
             patched = _insert_after_first(
                 patched,

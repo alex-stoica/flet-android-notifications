@@ -2,7 +2,7 @@
 
 [Setup and examples](https://github.com/alex-stoica/flet-android-notifications#quick-start)
 
-`show_notification`, `schedule_notification`, `periodically_show`, and `periodically_show_with_duration` all share a common set of parameters. Only the required ones differ per method.
+Show, schedule and repeat methods share options. Required fields vary.
 
 ### Required parameters
 
@@ -42,17 +42,16 @@ These work on all four methods above (exceptions are noted in the Description co
 | `channel_bypass_dnd` | `bool` | `False` |
 
 `channel_bypass_dnd` only takes effect when the app has do-not-disturb policy access — check with
-`has_notification_policy_access()` and request it via `request_notification_policy_access()`. A
-channel's sound/importance/vibration are fixed at creation; use the channel-management methods to
-configure channels. Use a new channel ID for different defaults; deleting and
-recreating the same ID restores its old settings.
+`has_notification_policy_access()` and request it via `request_notification_policy_access()`. Channel
+methods set sound, importance and vibration at creation. Use a new ID to change defaults.
+Recreating an ID restores its settings.
 
 **Appearance:**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `icon` | `str\|None` | `None` | drawable resource for small icon |
-| `large_icon` | `str\|None` | `None` | thumbnail on right side |
+| `large_icon` | `str\|bytes\|None` | `None` | right thumbnail |
 | `large_icon_type` | `str` | `"drawable_resource"` | or `"file_path"` |
 | `color` | `str\|None` | `None` | hex accent color, e.g. `"#FF5722"` |
 | `colorized` | `bool` | `False` | color as background — only takes effect on `start_foreground_service` calls |
@@ -65,7 +64,8 @@ recreating the same ID restores its old settings.
 |---|---|---|---|
 | `play_sound` | `bool` | `True` | play notification sound |
 | `enable_vibration` | `bool` | `True` | vibrate |
-| `sound` | `str\|None` | `None` | raw resource name (e.g. `"alert_tone"`) |
+| `sound` | `str\|None` | `None` | raw name (`"alert_tone"`) |
+| `sound_uri` | `str\|None` | `None` | readable `content://` or `android.resource://` URI instead of `sound` |
 | `vibration_pattern` | `list[int]\|None` | `None` | e.g. `[0, 500, 200, 500]` |
 | `ongoing` | `bool` | `False` | sticky on Android 13 and below, dismissible on 14+ (see note) |
 | `auto_cancel` | `bool` | `True` | dismiss on tap |
@@ -102,9 +102,8 @@ recreating the same ID restores its old settings.
 | `schedule_mode` | `schedule_notification`, `periodically_show`, `periodically_show_with_duration` | `str` | `"inexact_allow_while_idle"` | see modes below |
 | `match_date_time_components` | `schedule_notification` only | `str\|None` | `None` | `"time"` (daily), `"day_of_week_and_time"` (weekly), `"day_of_month_and_time"` (monthly), `"date_and_time"` (yearly) |
 
-`schedule_mode` lets the periodic methods choose an exact mode too (previously they were hardcoded
-to `inexact_allow_while_idle`). Exact modes require `SCHEDULE_EXACT_ALARM` — check first with
-`can_schedule_exact_notifications()`, otherwise the OS rejects them with `exact_alarms_not_permitted`.
+Periodic calls support only inexact modes and exact_allow_while_idle. Durations span 60–2147483.647 seconds.
+Check can_schedule_exact_notifications() for SCHEDULE_EXACT_ALARM to avoid exact_alarms_not_permitted.
 
 **Schedule modes:**
 

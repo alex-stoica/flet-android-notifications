@@ -93,18 +93,18 @@ def main(page: ft.Page):
     page.add(
         ft.Column(
             [
-                ft.ElevatedButton("Ongoing", on_click=send_ongoing),
-                ft.ElevatedButton("Silent", on_click=send_silent),
-                ft.ElevatedButton("Only alert once", on_click=send_only_alert_once),
-                ft.ElevatedButton("Lock screen: secret", on_click=send_secret),
-                ft.ElevatedButton("Sub text", on_click=send_sub_text),
-                ft.ElevatedButton("Bypass DnD", on_click=send_bypass_dnd),
-                ft.ElevatedButton("Custom vibration", on_click=send_vibration),
-                ft.ElevatedButton("Ongoing + no cancel", on_click=send_ongoing_no_cancel),
+                ft.Button("Ongoing", on_click=send_ongoing),
+                ft.Button("Silent", on_click=send_silent),
+                ft.Button("Only alert once", on_click=send_only_alert_once),
+                ft.Button("Lock screen: secret", on_click=send_secret),
+                ft.Button("Sub text", on_click=send_sub_text),
+                ft.Button("Bypass DnD", on_click=send_bypass_dnd),
+                ft.Button("Custom vibration", on_click=send_vibration),
+                ft.Button("Ongoing + no cancel", on_click=send_ongoing_no_cancel),
             ],
             spacing=10,
         )
     )
 
 
-ft.app(main)
+ft.run(main)

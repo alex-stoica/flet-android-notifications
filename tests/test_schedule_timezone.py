@@ -1,6 +1,7 @@
 """Keep calendar timezones across the Python-to-Dart scheduling boundary."""
 
 import asyncio
+from contextlib import nullcontext
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -54,7 +55,8 @@ def test_explicit_zone_overrides_recurrence_zone_but_preserves_aware_instant():
 @pytest.mark.parametrize("tzinfo", [None, timezone.utc, timezone(timedelta(hours=5, minutes=30))])
 def test_unnamed_recurrences_default_to_utc(tzinfo):
     date = datetime(2026, 10, 24, 9, tzinfo=tzinfo)
-    args = schedule_arguments(date, match_date_time_components="time")
+    with pytest.warns(UserWarning, match="UTC") if tzinfo is None else nullcontext():
+        args = schedule_arguments(date, match_date_time_components="time")
     assert args["time_zone"] == "UTC"
     instant = date if tzinfo else date.replace(tzinfo=timezone.utc)
     assert args["scheduled_epoch_ms"] == int(instant.timestamp() * 1000)

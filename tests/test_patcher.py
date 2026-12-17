@@ -191,3 +191,15 @@ def test_boot_receiver_repairs_partial_filter(tmp_path):
     assert text.count(name) == text.count("android.intent.action.BOOT_COMPLETED") == 1
     assert "android.intent.action.MY_PACKAGE_REPLACED" in text
     assert not patch_manifest_file(path)
+
+
+@pytest.mark.parametrize("option", ["isCoreLibraryDesugaringEnabled", "multiDexEnabled"])
+def test_explicit_gradle_conflict(tmp_path, option):
+    path = tmp_path / "build.gradle.kts"
+    path.write_text(GRADLE)
+    assert patch_gradle_file(path)
+    disabled = path.read_text().replace(f"{option} = true", f"{option} = false")
+    path.write_text(disabled)
+    with pytest.raises(ValueError, match=option):
+        patch_gradle_file(path)
+    assert path.read_text() == disabled

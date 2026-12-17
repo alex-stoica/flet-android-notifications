@@ -187,6 +187,64 @@ void main() {
     );
   });
 
+  test('URI and resource sounds stay distinct on notifications and channels', () async {
+    service.init();
+    final args = {...scheduleArgs(DateTime.utc(2030)), 'play_sound': true};
+    const uri = 'content://0@media/internal/audio/media/51?canonical=1';
+    for (final (key, value, source) in [('sound', 'beep', 0), ('sound_uri', uri, 1)]) {
+      for (final method in ['show_notification', 'schedule_notification', 'create_notification_channel']) {
+        expect(await invoke(method, {...args, key: value}), 'ok');
+        final data = calls.last.arguments as Map;
+        final details = data['platformSpecifics'] ?? data;
+        expect(details['sound'], value);
+        expect(details['soundSource'], source);
+      }
+    }
+    expect(await invoke('show_notification', {...args, 'sound': 'beep', 'sound_uri': uri}),
+        contains('invalid sound_uri'));
+  });
+
+  test('tagged display, image bytes and separate cancellation paths', () async {
+    const bridge = MethodChannel('flet_android_notifications/bridge');
+    final routed = <MethodCall>[];
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge, (call) async {
+      routed.add(call);
+      return null;
+    });
+    addTearDown(() => binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge, null));
+    service.init();
+    final args = scheduleArgs(DateTime.utc(2030));
+    expect(await invoke('show_notification', {
+      ...args, 'tag': 'mail', 'large_icon_type': 'bytes', 'large_icon': 'Ag==',
+      'style': {'type': 'big_picture', 'bitmap_type': 'bytes', 'bitmap_value': '/w==',
+        'large_icon_type': 'bytes', 'large_icon_value': 'Aw=='},
+    }), 'ok');
+    final data = calls.lastWhere((c) => c.method == 'show').arguments['platformSpecifics'];
+    expect(data['tag'], 'mail');
+    expect(data['largeIcon'], [2]);
+    expect(data['styleInformation']['bigPicture'], [255]);
+    expect(data['styleInformation']['largeIcon'], [3]);
+    expect(await invoke('cancel', {'id': 8, 'tag': 'mail'}), 'ok');
+    expect(routed.last.method, 'cancelTagged');
+    expect(routed.last.arguments, {'id': 8, 'tag': 'mail'});
+    expect(await invoke('cancel_all_pending'), 'ok');
+    expect(calls.last.method, 'cancelAllPendingNotifications');
+    expect(calls.where((c) => c.method == 'cancelAll' || c.method == 'cancel'), isEmpty);
+  });
+
+  test('unsafe restart modes and overflowing intervals never reach Android', () async {
+    service.init();
+    final args = scheduleArgs(DateTime.utc(2030));
+    for (final mode in ['start_sticky', 'start_sticky_compatibility']) {
+      expect(await invoke('start_foreground_service', {...args, 'start_type': mode}),
+          contains('invalid start_type'));
+    }
+    expect(await invoke('periodically_show_with_duration',
+        {...args, 'duration_ms': 2160000000}), contains('invalid duration_ms'));
+    expect(calls.where((c) => c.method == 'startForegroundService' ||
+        c.method == 'periodicallyShowWithDuration'), isEmpty);
+  });
+
   test('foreground start and stop reach the native plugin', () async {
     service.init();
     expect(
@@ -204,7 +262,7 @@ void main() {
         'actions': <dynamic>[],
         'uses_chronometer': true,
         'when': 1000,
-        'start_type': 'start_sticky',
+        'start_type': 'start_not_sticky',
       }),
       'ok',
     );
@@ -499,6 +557,10 @@ void main() {
     await change();
     expect(control.events, hasLength(4));
     expect(control.events.toSet(), hasLength(3));
+    active.add({'id': 143, 'title': 'Changed', 'tag': 'mail'});
+    await change();
+    expect(control.events, hasLength(5));
+    expect(jsonDecode(control.events.last)['tag'], 'mail');
   });
 
   test('an action arriving during replay remains queued', () async {

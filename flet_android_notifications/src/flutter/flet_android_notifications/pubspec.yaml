@@ -1,6 +1,6 @@
 name: flet_android_notifications
 description: Local notifications for Flet
-version: 0.14.0
+version: 0.15.0
 publish_to: none
 
 environment:

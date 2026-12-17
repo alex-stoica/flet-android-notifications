@@ -1,9 +1,28 @@
+from base64 import b64encode
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
+import asyncio
+import inspect
 import json
 import logging
+import warnings
+from flet.controls.context import _context_page, context
+from flet.controls.control_event import EventHandler
+from flet.utils.object_model import get_param_count
 import flet as ft
 from typing import Optional, Union
+from urllib.parse import urlsplit
+
+from .models import (
+    ActiveNotification,
+    NotificationChannel,
+    NotificationDismissedEvent,
+    NotificationLaunchDetails,
+    NotificationPostedEvent,
+    NotificationResponse,
+    NotificationTapEvent,
+    PendingNotification,
+)
 
 
 class NotificationError(Exception):
@@ -39,8 +58,14 @@ class BigTextStyle:
         }
 
 
+def _encode_image(data: bytes) -> str:
+    if not isinstance(data, bytes) or not data:
+        raise ValueError("Expected non-empty image bytes")
+    return b64encode(data).decode("ascii")
+
+
 class BigPictureStyle:
-    """Expanded image notification. Supply one main image: file_path or drawable_resource. Optional large-icon fields accept files or drawable resources."""
+    """Supply one picture and optionally one large icon, each from file, drawable or bytes."""
 
     def __init__(
         self,
@@ -49,14 +74,23 @@ class BigPictureStyle:
         drawable_resource: Optional[str] = None,
         content_title: Optional[str] = None,
         summary_text: Optional[str] = None,
+        image_bytes: Optional[bytes] = None,
+        large_icon_bytes: Optional[bytes] = None,
         large_icon_file_path: Optional[str] = None,
         large_icon_drawable_resource: Optional[str] = None,
         hide_expanded_large_icon: bool = False,
     ):
-        if file_path and drawable_resource:
-            raise ValueError("provide exactly one of file_path or drawable_resource, not both")
-        if not file_path and not drawable_resource:
-            raise ValueError("provide exactly one of file_path or drawable_resource")
+        sources = (file_path, drawable_resource, image_bytes)
+        icons = (large_icon_file_path, large_icon_drawable_resource, large_icon_bytes)
+        if sum(v is not None for v in sources) != 1:
+            raise ValueError("provide exactly one of file_path, drawable_resource or image_bytes")
+        if sum(v is not None for v in icons) > 1:
+            raise ValueError("provide at most one large icon")
+        for value in (file_path, drawable_resource, large_icon_file_path, large_icon_drawable_resource):
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError("Expected a non-empty image path or resource name")
+        self._image = _encode_image(image_bytes) if image_bytes is not None else None
+        self._icon = _encode_image(large_icon_bytes) if large_icon_bytes is not None else None
         self.file_path = file_path
         self.drawable_resource = drawable_resource
         self.content_title = content_title
@@ -67,7 +101,9 @@ class BigPictureStyle:
 
     def to_dict(self) -> dict:
         bitmap_type = "file_path" if self.file_path else "drawable_resource"
-        bitmap_value = self.file_path or self.drawable_resource
+        if self._image:
+            bitmap_type = "bytes"
+        bitmap_value = self._image or self.file_path or self.drawable_resource
         d = {
             "type": "big_picture",
             "bitmap_type": bitmap_type,
@@ -76,7 +112,10 @@ class BigPictureStyle:
             "summary_text": self.summary_text,
             "hide_expanded_large_icon": self.hide_expanded_large_icon,
         }
-        if self.large_icon_file_path:
+        if self._icon:
+            d["large_icon_type"] = "bytes"
+            d["large_icon_value"] = self._icon
+        elif self.large_icon_file_path:
             d["large_icon_type"] = "file_path"
             d["large_icon_value"] = self.large_icon_file_path
         elif self.large_icon_drawable_resource:
@@ -299,6 +338,8 @@ _VALID_SCHEDULE_MODES = {
     "alarm_clock", "exact", "exact_allow_while_idle", "inexact", "inexact_allow_while_idle",
 }
 
+_PERIODIC_MODES = _VALID_SCHEDULE_MODES - {"exact", "alarm_clock"}
+
 _VALID_REPEAT_INTERVALS = {"every_minute", "hourly", "daily", "weekly"}
 
 _VALID_MATCH_COMPONENTS = {"time", "day_of_week_and_time", "day_of_month_and_time", "date_and_time"}
@@ -313,7 +354,7 @@ _VALID_SEMANTIC_ACTIONS = {
 }
 
 _VALID_START_TYPES = {
-    "start_sticky", "start_not_sticky", "start_sticky_compatibility", "start_redeliver_intent",
+    "start_not_sticky", "start_redeliver_intent",
 }
 
 _VALID_CATEGORIES = {
@@ -367,15 +408,43 @@ def _validate_color_hex(color: str) -> None:
         raise ValueError(f"color contains invalid hex characters: {color!r}")
 
 
+def _sound_args(sound: str | None, uri: str | None) -> dict:
+    if uri is None:
+        return {"sound": sound}
+    if sound is not None:
+        raise ValueError("Choose sound or sound_uri")
+    if not isinstance(uri, str) or any(c.isspace() or ord(c) < 32 for c in uri):
+        raise ValueError("Invalid sound_uri")
+    parts = urlsplit(uri)
+    if (not uri.startswith(("content://", "android.resource://")) or not parts.hostname
+            or not parts.path.strip("/") or parts.password is not None
+            or (parts.username is not None and not parts.username.isdecimal())):
+        raise ValueError("Expected content:// or android.resource:// sound_uri with a path")
+    return {"sound_uri": uri}
+
+
+def _tag_args(tag):
+    if tag is None:
+        return {}
+    if not isinstance(tag, str) or not tag.strip():
+        raise ValueError("tag must be a non-empty string")
+    return {"tag": tag}
+
+
 def _validate_appearance(*, large_icon, large_icon_type, color, visibility, category):
     if large_icon is not None:
         _validate_enum(large_icon_type, _VALID_LARGE_ICON_TYPES, "large_icon_type")
+        if isinstance(large_icon, bytes):
+            if large_icon_type != "drawable_resource":
+                raise ValueError("omit large_icon_type for image bytes")
+            large_icon, large_icon_type = _encode_image(large_icon), "bytes"
     if color is not None:
         _validate_color_hex(color)
     if visibility is not None:
         _validate_visibility(visibility)
     if category is not None:
         _validate_enum(category, _VALID_CATEGORIES, "category")
+    return large_icon, large_icon_type
 
 
 def _normalize_action_input(input_: Union[NotificationActionInput, dict]) -> dict:
@@ -448,35 +517,78 @@ def _dismiss_options(mode):
     return {"dismiss_mode": mode}
 
 
+_EVENT_TYPES = {
+    "notification_tap": NotificationTapEvent,
+    "notification_dismissed": NotificationDismissedEvent,
+    "notification_posted": NotificationPostedEvent,
+}
+_EVENT_FIELDS = {
+    name: cls.__dataclass_fields__.keys() - {"name", "control", "data"}
+    for name, cls in _EVENT_TYPES.items()
+}
+
+
 @ft.control("flet_android_notifications")
 class FletAndroidNotifications(ft.Service):
-    on_notification_tap: Optional[ft.ControlEventHandler["FletAndroidNotifications"]] = None
-
-    on_notification_dismissed: Optional[ft.ControlEventHandler["FletAndroidNotifications"]] = None
-
-    on_notification_posted: Optional[ft.ControlEventHandler["FletAndroidNotifications"]] = None
+    on_notification_tap: Optional[EventHandler[NotificationTapEvent]] = None
+    on_notification_dismissed: Optional[EventHandler[NotificationDismissedEvent]] = None
+    on_notification_posted: Optional[EventHandler[NotificationPostedEvent]] = None
 
     async def _trigger_event(self, event_name, event_data, e=None):
-        dispatch = super()._trigger_event
-        if event_name not in ("notification_tap", "notification_dismissed", "notification_posted"):
-            return await dispatch(event_name, event_data, e)
+        event_type = _EVENT_TYPES.get(event_name)
+        if event_type is None:
+            return await super()._trigger_event(event_name, event_data, e)
         try:
-            delivery = json.loads(event_data).get("event_id")
-        except (TypeError, ValueError, AttributeError):
-            delivery = None
-        if not delivery or not callable(getattr(self, f"on_{event_name}", None)):
-            return await dispatch(event_name, event_data, e)
+            values = json.loads(event_data) if isinstance(event_data, (str, bytes)) else event_data
+        except ValueError:
+            values = None
+        if not isinstance(values, dict):
+            values = {}
+        event = e if e is not None else event_type(
+            control=self, name=event_name, data=event_data,
+            **{k: v for k, v in values.items() if k in _EVENT_FIELDS[event_name]},
+        )
+        delivery = values.get("event_id")
+        if not isinstance(delivery, str) or not delivery:
+            return await super()._trigger_event(event_name, event_data, event)
         running = self.__dict__.setdefault("_delivering", set())
         if delivery in running:
             return
         running.add(delivery)
         try:
-            await dispatch(event_name, event_data, e)
+            allowed = self.before_event(event)
+            if allowed is not None and not allowed:
+                return
+            handler = getattr(self, f"on_{event_name}", None)
+            if not callable(handler):
+                return
+            await self._deliver(handler, event)
             await self.ack_notification(delivery)
         except Exception:
             logging.getLogger(__name__).exception("Unacknowledged notification %s", delivery)
         finally:
             running.discard(delivery)
+
+    async def _deliver(self, handler, event):
+        page = self.page
+        token = _context_page.set(page)
+        try:
+            context.reset_auto_update()
+            session = page.session
+            result = handler() if get_param_count(handler) == 0 else handler(event)
+            if inspect.isawaitable(result):
+                result = await result
+            if inspect.isasyncgen(result):
+                async for _ in result:
+                    await session.after_event(session.index.get(self._i))
+                    await asyncio.sleep(0)
+            elif inspect.isgenerator(result):
+                for _ in result:
+                    await session.after_event(session.index.get(self._i))
+                    await asyncio.sleep(0)
+            await session.after_event(session.index.get(self._i))
+        finally:
+            _context_page.reset(token)
 
     async def ack_notification(self, event_id: str):
         return self._check_error(await self._invoke_method(
@@ -539,6 +651,7 @@ class FletAndroidNotifications(ft.Service):
         title: str,
         body: str,
         *,
+        tag: Optional[str] = None,
         payload: str = "",
         actions: Optional[list[NotificationActionLike]] = None,
         channel_id: str = "flet_notifications",
@@ -556,11 +669,12 @@ class FletAndroidNotifications(ft.Service):
         set_as_group_summary: bool = False,
         group_alert_behavior: str = "all",
         icon: Optional[str] = None,
-        large_icon: Optional[str] = None,
+        large_icon: Optional[Union[str, bytes]] = None,
         large_icon_type: str = "drawable_resource",
         color: Optional[str] = None,
         colorized: bool = False,
         sound: Optional[str] = None,
+        sound_uri: Optional[str] = None,
         ongoing: bool = False,
         auto_cancel: bool = True,
         silent: bool = False,
@@ -578,13 +692,14 @@ class FletAndroidNotifications(ft.Service):
         _validate_enum(importance, _VALID_IMPORTANCES, "importance")
         _validate_request(notification_id, progress, max_progress, indeterminate, timeout_after)
         _validate_enum(group_alert_behavior, _VALID_GROUP_ALERT_BEHAVIORS, "group_alert_behavior")
-        _validate_appearance(
+        large_icon, large_icon_type = _validate_appearance(
             large_icon=large_icon, large_icon_type=large_icon_type,
             color=color, visibility=visibility, category=category,
         )
         result = await self._invoke_method(
             method_name="show_notification",
             arguments={
+                **_tag_args(tag),
                 "id": notification_id,
                 "title": title,
                 "body": body,
@@ -609,7 +724,7 @@ class FletAndroidNotifications(ft.Service):
                 "large_icon_type": large_icon_type,
                 "color": color,
                 "colorized": colorized,
-                "sound": sound,
+                **_sound_args(sound, sound_uri),
                 "ongoing": ongoing,
                 "auto_cancel": auto_cancel,
                 "silent": silent,
@@ -653,11 +768,12 @@ class FletAndroidNotifications(ft.Service):
         set_as_group_summary: bool = False,
         group_alert_behavior: str = "all",
         icon: Optional[str] = None,
-        large_icon: Optional[str] = None,
+        large_icon: Optional[Union[str, bytes]] = None,
         large_icon_type: str = "drawable_resource",
         color: Optional[str] = None,
         colorized: bool = False,
         sound: Optional[str] = None,
+        sound_uri: Optional[str] = None,
         ongoing: bool = False,
         auto_cancel: bool = True,
         silent: bool = False,
@@ -678,7 +794,7 @@ class FletAndroidNotifications(ft.Service):
         _validate_enum(schedule_mode, _VALID_SCHEDULE_MODES, "schedule_mode")
         if match_date_time_components is not None:
             _validate_enum(match_date_time_components, _VALID_MATCH_COMPONENTS, "match_date_time_components")
-        _validate_appearance(
+        large_icon, large_icon_type = _validate_appearance(
             large_icon=large_icon, large_icon_type=large_icon_type,
             color=color, visibility=visibility, category=category,
         )
@@ -689,6 +805,10 @@ class FletAndroidNotifications(ft.Service):
         else:
             time_zone = getattr(scheduled_time.tzinfo, "key", None) or "UTC"
             if match_date_time_components is not None and scheduled_time.utcoffset() is None:
+                warnings.warn(
+                    "Naive recurrence uses UTC. Pass time_zone for local wall time.",
+                    UserWarning, stacklevel=2,
+                )
                 scheduled_time = scheduled_time.replace(tzinfo=timezone.utc)
         epoch_ms = int(scheduled_time.timestamp() * 1000)
         result = await self._invoke_method(
@@ -722,7 +842,7 @@ class FletAndroidNotifications(ft.Service):
                 "large_icon_type": large_icon_type,
                 "color": color,
                 "colorized": colorized,
-                "sound": sound,
+                **_sound_args(sound, sound_uri),
                 "ongoing": ongoing,
                 "auto_cancel": auto_cancel,
                 "silent": silent,
@@ -764,11 +884,12 @@ class FletAndroidNotifications(ft.Service):
         set_as_group_summary: bool = False,
         group_alert_behavior: str = "all",
         icon: Optional[str] = None,
-        large_icon: Optional[str] = None,
+        large_icon: Optional[Union[str, bytes]] = None,
         large_icon_type: str = "drawable_resource",
         color: Optional[str] = None,
         colorized: bool = False,
         sound: Optional[str] = None,
+        sound_uri: Optional[str] = None,
         ongoing: bool = False,
         auto_cancel: bool = True,
         silent: bool = False,
@@ -786,8 +907,8 @@ class FletAndroidNotifications(ft.Service):
         _validate_request(notification_id, progress, max_progress, indeterminate, timeout_after)
         _validate_enum(group_alert_behavior, _VALID_GROUP_ALERT_BEHAVIORS, "group_alert_behavior")
         _validate_enum(repeat_interval, _VALID_REPEAT_INTERVALS, "repeat_interval")
-        _validate_enum(schedule_mode, _VALID_SCHEDULE_MODES, "schedule_mode")
-        _validate_appearance(
+        _validate_enum(schedule_mode, _PERIODIC_MODES, "schedule_mode")
+        large_icon, large_icon_type = _validate_appearance(
             large_icon=large_icon, large_icon_type=large_icon_type,
             color=color, visibility=visibility, category=category,
         )
@@ -820,7 +941,7 @@ class FletAndroidNotifications(ft.Service):
                 "large_icon_type": large_icon_type,
                 "color": color,
                 "colorized": colorized,
-                "sound": sound,
+                **_sound_args(sound, sound_uri),
                 "ongoing": ongoing,
                 "auto_cancel": auto_cancel,
                 "silent": silent,
@@ -861,11 +982,12 @@ class FletAndroidNotifications(ft.Service):
         set_as_group_summary: bool = False,
         group_alert_behavior: str = "all",
         icon: Optional[str] = None,
-        large_icon: Optional[str] = None,
+        large_icon: Optional[Union[str, bytes]] = None,
         large_icon_type: str = "drawable_resource",
         color: Optional[str] = None,
         colorized: bool = False,
         sound: Optional[str] = None,
+        sound_uri: Optional[str] = None,
         ongoing: bool = False,
         auto_cancel: bool = True,
         silent: bool = False,
@@ -882,13 +1004,13 @@ class FletAndroidNotifications(ft.Service):
         _validate_enum(importance, _VALID_IMPORTANCES, "importance")
         _validate_request(notification_id, progress, max_progress, indeterminate, timeout_after)
         _validate_enum(group_alert_behavior, _VALID_GROUP_ALERT_BEHAVIORS, "group_alert_behavior")
-        _validate_appearance(
+        large_icon, large_icon_type = _validate_appearance(
             large_icon=large_icon, large_icon_type=large_icon_type,
             color=color, visibility=visibility, category=category,
         )
-        _validate_enum(schedule_mode, _VALID_SCHEDULE_MODES, "schedule_mode")
-        if type(duration_seconds) not in (int, float) or not 60 <= duration_seconds < 2**63 / 1000:
-            raise ValueError("duration_seconds must fit milliseconds and be at least 60")
+        _validate_enum(schedule_mode, _PERIODIC_MODES, "schedule_mode")
+        if type(duration_seconds) not in (int, float) or not 60 <= duration_seconds <= (2**31 - 1) / 1000:
+            raise ValueError("duration_seconds must be at least 60 and fit signed 32-bit milliseconds")
         result = await self._invoke_method(
             method_name="periodically_show_with_duration",
             arguments={
@@ -918,7 +1040,7 @@ class FletAndroidNotifications(ft.Service):
                 "large_icon_type": large_icon_type,
                 "color": color,
                 "colorized": colorized,
-                "sound": sound,
+                **_sound_args(sound, sound_uri),
                 "ongoing": ongoing,
                 "auto_cancel": auto_cancel,
                 "silent": silent,
@@ -941,7 +1063,7 @@ class FletAndroidNotifications(ft.Service):
         body: str,
         *,
         payload: str = "",
-        start_type: str = "start_sticky",
+        start_type: str = "start_not_sticky",
         foreground_service_types: Optional[list[str]] = None,
         when: Optional[datetime] = None,
         show_when: bool = True,
@@ -963,11 +1085,12 @@ class FletAndroidNotifications(ft.Service):
         set_as_group_summary: bool = False,
         group_alert_behavior: str = "all",
         icon: Optional[str] = None,
-        large_icon: Optional[str] = None,
+        large_icon: Optional[Union[str, bytes]] = None,
         large_icon_type: str = "drawable_resource",
         color: Optional[str] = None,
         colorized: bool = False,
         sound: Optional[str] = None,
+        sound_uri: Optional[str] = None,
         ongoing: bool = False,
         auto_cancel: bool = True,
         silent: bool = False,
@@ -990,7 +1113,7 @@ class FletAndroidNotifications(ft.Service):
         if foreground_service_types is not None:
             for fst in foreground_service_types:
                 _validate_enum(fst, _VALID_FOREGROUND_SERVICE_TYPES, "foreground_service_type")
-        _validate_appearance(
+        large_icon, large_icon_type = _validate_appearance(
             large_icon=large_icon, large_icon_type=large_icon_type,
             color=color, visibility=visibility, category=category,
         )
@@ -1027,7 +1150,7 @@ class FletAndroidNotifications(ft.Service):
                 "large_icon_type": large_icon_type,
                 "color": color,
                 "colorized": colorized,
-                "sound": sound,
+                **_sound_args(sound, sound_uri),
                 "ongoing": ongoing,
                 "auto_cancel": auto_cancel,
                 "silent": silent,
@@ -1054,65 +1177,53 @@ class FletAndroidNotifications(ft.Service):
         )
         return self._check_error(result)
 
-    async def get_active_notifications(self) -> list[dict]:
-        """Return active notification dictionaries containing id, title, body, channel_id and payload. Native failures raise NotificationError."""
-        result = await self._invoke_method(
-            method_name="get_active_notifications",
-        )
-        self._check_error(result)
+    async def _query(self, method: str, record):
+        raw = self._check_error(await self._invoke_method(method_name=method))
         try:
-            return json.loads(result)
-        except (json.JSONDecodeError, TypeError) as e:
-            raise NotificationError(f"failed to parse response: {e}")
+            value = json.loads(raw)
+            if record is NotificationLaunchDetails:
+                if not isinstance(value, dict) or type(value.get("did_notification_launch_app")) is not bool:
+                    raise ValueError("Invalid launch details")
+                response = value.get("notification_response")
+                if response is not None:
+                    if not isinstance(response, dict):
+                        raise ValueError("Invalid notification response")
+                    value["notification_response"] = NotificationResponse(response)
+                return record(value)
+            if not isinstance(value, list):
+                raise ValueError("Expected notification list")
+            id_type = str if record is NotificationChannel else int
+            if any(not isinstance(row, dict) or type(row.get("id")) is not id_type for row in value):
+                raise ValueError("Invalid notification or channel ID")
+            return [record(row) for row in value]
+        except (ValueError, TypeError) as exc:
+            raise NotificationError(f"{method}: {exc}") from exc
 
-    async def get_pending_notifications(self) -> list[dict]:
-        """Get all pending (scheduled) notification requests.
+    async def get_active_notifications(self) -> list[ActiveNotification]:
+        """id/title/body/channel_id/tag. Android omits payload. Raises NotificationError."""
+        return await self._query("get_active_notifications", ActiveNotification)
 
-        Returns:
-            List of dicts with keys: id, title, body, payload.
+    async def get_pending_notifications(self) -> list[PendingNotification]:
+        """Scheduled requests with id, title, body and payload. Raises NotificationError."""
+        return await self._query("get_pending_notifications", PendingNotification)
 
-        Raises:
-            NotificationError: If the native side reports an error.
-        """
-        result = await self._invoke_method(
-            method_name="get_pending_notifications",
-        )
-        self._check_error(result)
-        try:
-            return json.loads(result)
-        except (json.JSONDecodeError, TypeError) as e:
-            raise NotificationError(f"failed to parse response: {e}")
+    async def get_notification_app_launch_details(self) -> NotificationLaunchDetails:
+        """Launch flag and response (ID/payload/action/input/type). Raises NotificationError."""
+        return await self._query("get_notification_app_launch_details", NotificationLaunchDetails)
 
-    async def get_notification_app_launch_details(self) -> dict:
-        """Return did_notification_launch_app and notification_response, including notification_id, payload, action_id, input and response_type. Native failures raise NotificationError."""
-        result = await self._invoke_method(
-            method_name="get_notification_app_launch_details",
-        )
-        self._check_error(result)
-        try:
-            return json.loads(result)
-        except (json.JSONDecodeError, TypeError) as e:
-            raise NotificationError(f"failed to parse response: {e}")
-
-    async def cancel(self, notification_id: int):
-        """Cancel a specific notification by ID.
-
-        Raises:
-            NotificationError: If the native side reports an error.
-        """
+    async def cancel(self, notification_id: int, *, tag: Optional[str] = None):
+        """Cancel ID or visible (tag, ID). Failure raises NotificationError."""
         _validate_id(notification_id)
         result = await self._invoke_method(
-            method_name="cancel",
-            arguments={"id": notification_id},
+            method_name="cancel", arguments={"id": notification_id, **_tag_args(tag)},
         )
         return self._check_error(result)
 
-    async def cancel_all(self):
-        """Cancel all active notifications.
+    async def cancel_all_pending(self):
+        return self._check_error(await self._invoke_method(method_name="cancel_all_pending"))
 
-        Raises:
-            NotificationError: If the native side reports an error.
-        """
+    async def cancel_all(self):
+        """Cancel active and scheduled notifications. Failures raise NotificationError."""
         result = await self._invoke_method(
             method_name="cancel_all",
         )
@@ -1181,6 +1292,7 @@ class FletAndroidNotifications(ft.Service):
         importance: str = "default",
         play_sound: bool = True,
         sound: Optional[str] = None,
+        sound_uri: Optional[str] = None,
         enable_vibration: bool = True,
         vibration_pattern: Optional[list[int]] = None,
         show_badge: bool = True,
@@ -1197,7 +1309,7 @@ class FletAndroidNotifications(ft.Service):
                 "group_id": group_id,
                 "importance": importance,
                 "play_sound": play_sound,
-                "sound": sound,
+                **_sound_args(sound, sound_uri),
                 "enable_vibration": enable_vibration,
                 "vibration_pattern": vibration_pattern,
                 "show_badge": show_badge,
@@ -1214,14 +1326,9 @@ class FletAndroidNotifications(ft.Service):
         )
         return self._check_error(result)
 
-    async def get_notification_channels(self) -> list[dict]:
-        """Return channel dictionaries with id, name, description, importance, play_sound, enable_vibration, bypass_dnd and show_badge. Native failures raise NotificationError."""
-        result = await self._invoke_method(method_name="get_notification_channels")
-        self._check_error(result)
-        try:
-            return json.loads(result)
-        except (json.JSONDecodeError, TypeError) as e:
-            raise NotificationError(f"failed to parse response: {e}")
+    async def get_notification_channels(self) -> list[NotificationChannel]:
+        """Channel IDs, names, descriptions, importance, sound, vibration, DND and badges. Raises NotificationError."""
+        return await self._query("get_notification_channels", NotificationChannel)
 
     async def create_notification_channel_group(
         self,

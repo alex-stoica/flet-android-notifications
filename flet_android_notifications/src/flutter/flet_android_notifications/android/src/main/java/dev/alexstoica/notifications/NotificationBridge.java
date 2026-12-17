@@ -54,6 +54,7 @@ public final class NotificationBridge implements FlutterPlugin {
                 var extras = item.getNotification().extras;
                 var row = new HashMap<String, Object>();
                 row.put("id", item.getId());
+                row.put("tag", item.getTag());
                 row.put("title", extras.getCharSequence(Notification.EXTRA_TITLE, "").toString());
                 row.put("body", extras.getCharSequence(Notification.EXTRA_TEXT, "").toString());
                 rows.add(row);
@@ -79,6 +80,16 @@ public final class NotificationBridge implements FlutterPlugin {
         events = new MethodChannel(messenger, "flet_android_notifications/bridge");
         events.setMethodCallHandler((call, result) -> {
             switch (call.method) {
+                case "cancelTagged":
+                    String tag = call.argument("tag");
+                    Integer id = call.argument("id");
+                    if (tag == null || tag.trim().isEmpty() || id == null) {
+                        result.error("invalid_notification", "Missing tag or id", null);
+                        break;
+                    }
+                    manager.cancel(tag, id);
+                    result.success(null);
+                    break;
                 case "observe":
                     if (Boolean.TRUE.equals(call.arguments)) {
                         schedules = context.getSharedPreferences("scheduled_notifications", Context.MODE_PRIVATE);
@@ -141,6 +152,7 @@ public final class NotificationBridge implements FlutterPlugin {
                 var call = codec.decodeMethodCall(ByteBuffer.wrap(data));
                 switch (call.method) {
                     case "show": case "cancel": case "cancelAll": case "zonedSchedule":
+                    case "cancelAllPendingNotifications":
                     case "getActiveNotifications": case "pendingNotificationRequests": break;
                     default: throw new IllegalArgumentException("Invalid worker operation");
                 }

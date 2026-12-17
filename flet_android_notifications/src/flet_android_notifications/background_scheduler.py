@@ -21,7 +21,7 @@ class _WorkerNotifications(FletAndroidNotifications):
                 raise ConnectionError("Notification scheduler disconnected") from exc
 
     async def _invoke_method(self, method_name, arguments=None, **kwargs):
-        if method_name not in {"cancel", "cancel_all", "schedule_notification", "show_notification",
+        if method_name not in {"cancel", "cancel_all", "cancel_all_pending", "schedule_notification", "show_notification",
                                "get_active_notifications", "get_pending_notifications"}:
             raise ValueError(f"Unsupported background notification method: {method_name}")
         request = {"method": method_name, "args": arguments or {}}
@@ -60,7 +60,7 @@ async def background_scheduler(event=None):
 
 
 async def render_notification(item):
-    from flet_android_background import WorkItem
+    from flet_android_background import RetryWork, WorkItem
 
     module, function = item.payload["renderer"].split(":")
     render = getattr(import_module(module), function)
@@ -68,5 +68,10 @@ async def render_notification(item):
     if inspect.isawaitable(content):
         content = await content
     if content is not None:
-        async with background_scheduler() as client:
-            await client.show_notification(item.payload["notification_id"], **content)
+        try:
+            async with background_scheduler() as client:
+                result = await client.show_notification(item.payload["notification_id"], **content)
+                if result != "ok":
+                    raise RetryWork("Missing notification confirmation")
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RetryWork("Notification scheduler disconnected") from exc

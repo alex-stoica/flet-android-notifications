@@ -11,3 +11,37 @@ from .flet_android_notifications import (
     NotificationPerson,
 )
 from .background_scheduler import background_scheduler
+from .models import (
+    ActiveNotification,
+    NotificationChannel,
+    NotificationDismissedEvent,
+    NotificationEvent,
+    NotificationLaunchDetails,
+    NotificationPostedEvent,
+    NotificationResponse,
+    NotificationTapEvent,
+    PendingNotification,
+)
+
+__all__ = [
+    "ActiveNotification",
+    "BigPictureStyle",
+    "BigTextStyle",
+    "FletAndroidNotifications",
+    "InboxStyle",
+    "MessagingStyle",
+    "NotificationAction",
+    "NotificationActionInput",
+    "NotificationChannel",
+    "NotificationDismissedEvent",
+    "NotificationError",
+    "NotificationEvent",
+    "NotificationLaunchDetails",
+    "NotificationMessage",
+    "NotificationPerson",
+    "NotificationPostedEvent",
+    "NotificationResponse",
+    "NotificationTapEvent",
+    "PendingNotification",
+    "background_scheduler",
+]

@@ -30,7 +30,7 @@ Future<void> _listen(String path, Future<dynamic> Function(String, dynamic) invo
       await for (final line in client.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter())) {
         final request = jsonDecode(line) as Map;
         final method = request['method'];
-        if (!const {'cancel', 'cancel_all', 'schedule_notification', 'show_notification',
+        if (!const {'cancel', 'cancel_all', 'cancel_all_pending', 'schedule_notification', 'show_notification',
           'get_active_notifications', 'get_pending_notifications'}.contains(method)) break;
         final result = await invoke(method as String, request['args']);
         client.writeln(jsonEncode(result));
