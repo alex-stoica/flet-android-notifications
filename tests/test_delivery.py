@@ -182,8 +182,13 @@ def test_dynamic_disconnect_requests_worker_retry(monkeypatch):
         asyncio.run(render_notification(item))
     item.attempt = 2
     native.get_active_notifications.return_value = [ActiveNotification(id=7, title="Title", body="Body")]
-    asyncio.run(render_notification(item))
-    native.show_notification.assert_awaited_once()
+    native.show_notification.side_effect = None
+    native.show_notification.return_value = "ok"
+    for extra in ({"actions": [{"id": "new", "title": "Open"}], "payload": "new"}, {}):
+        native.show_notification.reset_mock()
+        render.return_value = {"title": "Title", "body": "Body", **extra}
+        asyncio.run(render_notification(item))
+        native.show_notification.assert_awaited_once_with(7, **render.return_value, only_alert_once=True)
     render.side_effect = ValueError()
     with pytest.raises(ValueError):
         asyncio.run(render_notification(item))

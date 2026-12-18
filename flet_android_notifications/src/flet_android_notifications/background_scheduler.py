@@ -72,11 +72,7 @@ async def render_notification(item):
             async with background_scheduler() as client:
                 nid = item.payload["notification_id"]
                 if item.attempt > 1:
-                    active = await client.get_active_notifications()
-                    if any(row.id == nid and row.tag == content.get("tag")
-                           and row.get("title") == content.get("title")
-                           and row.get("body") == content.get("body") for row in active):
-                        return
+                    content = {**content, "only_alert_once": True}
                 result = await client.show_notification(nid, **content)
                 if result != "ok":
                     raise RetryWork("Missing notification confirmation")

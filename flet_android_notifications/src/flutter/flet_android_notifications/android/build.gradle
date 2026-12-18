@@ -1,5 +1,5 @@
 group = "dev.alexstoica.notifications"
-version = "0.16.0"
+version = "0.16.1"
 apply plugin: "com.android.library"
 
 android {
