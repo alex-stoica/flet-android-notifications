@@ -509,6 +509,38 @@ def _normalize_actions(actions: Optional[list[NotificationActionLike]]) -> list[
     return normalized
 
 
+def _notification_options(*, notification_id, actions, style, dismiss_mode, sound, sound_uri,
+                          large_icon, large_icon_type, color, visibility, category, importance,
+                          group_alert_behavior, progress, max_progress, indeterminate, timeout_after,
+                          **options):
+    _validate_enum(importance, _VALID_IMPORTANCES, "importance")
+    _validate_request(notification_id, progress, max_progress, indeterminate, timeout_after)
+    _validate_enum(group_alert_behavior, _VALID_GROUP_ALERT_BEHAVIORS, "group_alert_behavior")
+    large_icon, large_icon_type = _validate_appearance(
+        large_icon=large_icon, large_icon_type=large_icon_type,
+        color=color, visibility=visibility, category=category,
+    )
+    return {
+        **options,
+        "id": notification_id,
+        "actions": _normalize_actions(actions),
+        "importance": importance,
+        "style": style.to_dict() if style else None,
+        "max_progress": max_progress,
+        "progress": progress,
+        "indeterminate": indeterminate,
+        "group_alert_behavior": group_alert_behavior,
+        "large_icon": large_icon,
+        "large_icon_type": large_icon_type,
+        "color": color,
+        **_sound_args(sound, sound_uri),
+        "visibility": visibility,
+        **_dismiss_options(dismiss_mode),
+        "timeout_after": timeout_after,
+        "category": category,
+    }
+
+
 def _dismiss_options(mode):
     if mode is None:
         return {}
@@ -696,53 +728,25 @@ class FletAndroidNotifications(ft.Service):
         full_screen_intent: bool = False,
     ):
         """Show a notification with optional styling and actions. Tap events contain payload, action_id and inline input. Native failures raise NotificationError."""
-        _validate_enum(importance, _VALID_IMPORTANCES, "importance")
-        _validate_request(notification_id, progress, max_progress, indeterminate, timeout_after)
-        _validate_enum(group_alert_behavior, _VALID_GROUP_ALERT_BEHAVIORS, "group_alert_behavior")
-        large_icon, large_icon_type = _validate_appearance(
-            large_icon=large_icon, large_icon_type=large_icon_type,
-            color=color, visibility=visibility, category=category,
-        )
         result = await self._invoke_method(
             method_name="show_notification",
             arguments={
+                **_notification_options(
+                    notification_id=notification_id, title=title, body=body,
+                    payload=payload, actions=actions, channel_id=channel_id,
+                    channel_name=channel_name, channel_description=channel_description, importance=importance,
+                    play_sound=play_sound, enable_vibration=enable_vibration, style=style,
+                    show_progress=show_progress, max_progress=max_progress, progress=progress,
+                    indeterminate=indeterminate, group_key=group_key, set_as_group_summary=set_as_group_summary,
+                    group_alert_behavior=group_alert_behavior, icon=icon, large_icon=large_icon,
+                    large_icon_type=large_icon_type, color=color, colorized=colorized,
+                    sound=sound, sound_uri=sound_uri, ongoing=ongoing,
+                    auto_cancel=auto_cancel, silent=silent, only_alert_once=only_alert_once,
+                    visibility=visibility, sub_text=sub_text, dismiss_mode=dismiss_mode,
+                    channel_bypass_dnd=channel_bypass_dnd, vibration_pattern=vibration_pattern, timeout_after=timeout_after,
+                    category=category,
+                ),
                 **_tag_args(tag),
-                "id": notification_id,
-                "title": title,
-                "body": body,
-                "payload": payload,
-                "actions": _normalize_actions(actions),
-                "channel_id": channel_id,
-                "channel_name": channel_name,
-                "channel_description": channel_description,
-                "importance": importance,
-                "play_sound": play_sound,
-                "enable_vibration": enable_vibration,
-                "style": style.to_dict() if style else None,
-                "show_progress": show_progress,
-                "max_progress": max_progress,
-                "progress": progress,
-                "indeterminate": indeterminate,
-                "group_key": group_key,
-                "set_as_group_summary": set_as_group_summary,
-                "group_alert_behavior": group_alert_behavior,
-                "icon": icon,
-                "large_icon": large_icon,
-                "large_icon_type": large_icon_type,
-                "color": color,
-                "colorized": colorized,
-                **_sound_args(sound, sound_uri),
-                "ongoing": ongoing,
-                "auto_cancel": auto_cancel,
-                "silent": silent,
-                "only_alert_once": only_alert_once,
-                "visibility": visibility,
-                "sub_text": sub_text,
-                **_dismiss_options(dismiss_mode),
-                "channel_bypass_dnd": channel_bypass_dnd,
-                "vibration_pattern": vibration_pattern,
-                "timeout_after": timeout_after,
-                "category": category,
                 "full_screen_intent": full_screen_intent,
             },
         )
@@ -795,16 +799,9 @@ class FletAndroidNotifications(ft.Service):
         full_screen_intent: bool = False,
     ):
         """Schedule using Android alarms. Aware datetimes preserve their instant; named zones preserve recurring local times across DST. Exact modes require permission."""
-        _validate_enum(importance, _VALID_IMPORTANCES, "importance")
-        _validate_request(notification_id, progress, max_progress, indeterminate, timeout_after)
-        _validate_enum(group_alert_behavior, _VALID_GROUP_ALERT_BEHAVIORS, "group_alert_behavior")
         _validate_enum(schedule_mode, _VALID_SCHEDULE_MODES, "schedule_mode")
         if match_date_time_components is not None:
             _validate_enum(match_date_time_components, _VALID_MATCH_COMPONENTS, "match_date_time_components")
-        large_icon, large_icon_type = _validate_appearance(
-            large_icon=large_icon, large_icon_type=large_icon_type,
-            color=color, visibility=visibility, category=category,
-        )
         if time_zone is not None:
             location = ZoneInfo(time_zone)
             if scheduled_time.utcoffset() is None:
@@ -817,46 +814,25 @@ class FletAndroidNotifications(ft.Service):
         result = await self._invoke_method(
             method_name="schedule_notification",
             arguments={
-                "id": notification_id,
-                "title": title,
-                "body": body,
+                **_notification_options(
+                    notification_id=notification_id, title=title, body=body,
+                    payload=payload, actions=actions, channel_id=channel_id,
+                    channel_name=channel_name, channel_description=channel_description, importance=importance,
+                    play_sound=play_sound, enable_vibration=enable_vibration, style=style,
+                    show_progress=show_progress, max_progress=max_progress, progress=progress,
+                    indeterminate=indeterminate, group_key=group_key, set_as_group_summary=set_as_group_summary,
+                    group_alert_behavior=group_alert_behavior, icon=icon, large_icon=large_icon,
+                    large_icon_type=large_icon_type, color=color, colorized=colorized,
+                    sound=sound, sound_uri=sound_uri, ongoing=ongoing,
+                    auto_cancel=auto_cancel, silent=silent, only_alert_once=only_alert_once,
+                    visibility=visibility, sub_text=sub_text, dismiss_mode=dismiss_mode,
+                    channel_bypass_dnd=channel_bypass_dnd, vibration_pattern=vibration_pattern, timeout_after=timeout_after,
+                    category=category,
+                ),
                 "scheduled_epoch_ms": epoch_ms,
                 "time_zone": time_zone,
-                "payload": payload,
-                "actions": _normalize_actions(actions),
-                "channel_id": channel_id,
-                "channel_name": channel_name,
-                "channel_description": channel_description,
-                "importance": importance,
-                "play_sound": play_sound,
-                "enable_vibration": enable_vibration,
                 "schedule_mode": schedule_mode,
                 "match_date_time_components": match_date_time_components,
-                "style": style.to_dict() if style else None,
-                "show_progress": show_progress,
-                "max_progress": max_progress,
-                "progress": progress,
-                "indeterminate": indeterminate,
-                "group_key": group_key,
-                "set_as_group_summary": set_as_group_summary,
-                "group_alert_behavior": group_alert_behavior,
-                "icon": icon,
-                "large_icon": large_icon,
-                "large_icon_type": large_icon_type,
-                "color": color,
-                "colorized": colorized,
-                **_sound_args(sound, sound_uri),
-                "ongoing": ongoing,
-                "auto_cancel": auto_cancel,
-                "silent": silent,
-                "only_alert_once": only_alert_once,
-                "visibility": visibility,
-                "sub_text": sub_text,
-                **_dismiss_options(dismiss_mode),
-                "channel_bypass_dnd": channel_bypass_dnd,
-                "vibration_pattern": vibration_pattern,
-                "timeout_after": timeout_after,
-                "category": category,
                 "full_screen_intent": full_screen_intent,
             },
         )
@@ -906,56 +882,28 @@ class FletAndroidNotifications(ft.Service):
         category: Optional[str] = None,
     ):
         """Repeat every_minute, hourly, daily or weekly. Other options match show_notification; native failures raise NotificationError."""
-        _validate_enum(importance, _VALID_IMPORTANCES, "importance")
-        _validate_request(notification_id, progress, max_progress, indeterminate, timeout_after)
-        _validate_enum(group_alert_behavior, _VALID_GROUP_ALERT_BEHAVIORS, "group_alert_behavior")
         _validate_enum(repeat_interval, _VALID_REPEAT_INTERVALS, "repeat_interval")
         _validate_enum(schedule_mode, _PERIODIC_MODES, "schedule_mode")
-        large_icon, large_icon_type = _validate_appearance(
-            large_icon=large_icon, large_icon_type=large_icon_type,
-            color=color, visibility=visibility, category=category,
-        )
         result = await self._invoke_method(
             method_name="periodically_show",
             arguments={
-                "id": notification_id,
-                "title": title,
-                "body": body,
+                **_notification_options(
+                    notification_id=notification_id, title=title, body=body,
+                    payload=payload, actions=actions, channel_id=channel_id,
+                    channel_name=channel_name, channel_description=channel_description, importance=importance,
+                    play_sound=play_sound, enable_vibration=enable_vibration, style=style,
+                    show_progress=show_progress, max_progress=max_progress, progress=progress,
+                    indeterminate=indeterminate, group_key=group_key, set_as_group_summary=set_as_group_summary,
+                    group_alert_behavior=group_alert_behavior, icon=icon, large_icon=large_icon,
+                    large_icon_type=large_icon_type, color=color, colorized=colorized,
+                    sound=sound, sound_uri=sound_uri, ongoing=ongoing,
+                    auto_cancel=auto_cancel, silent=silent, only_alert_once=only_alert_once,
+                    visibility=visibility, sub_text=sub_text, dismiss_mode=dismiss_mode,
+                    channel_bypass_dnd=channel_bypass_dnd, vibration_pattern=vibration_pattern, timeout_after=timeout_after,
+                    category=category,
+                ),
                 "repeat_interval": repeat_interval,
                 "schedule_mode": schedule_mode,
-                "payload": payload,
-                "actions": _normalize_actions(actions),
-                "channel_id": channel_id,
-                "channel_name": channel_name,
-                "channel_description": channel_description,
-                "importance": importance,
-                "play_sound": play_sound,
-                "enable_vibration": enable_vibration,
-                "style": style.to_dict() if style else None,
-                "show_progress": show_progress,
-                "max_progress": max_progress,
-                "progress": progress,
-                "indeterminate": indeterminate,
-                "group_key": group_key,
-                "set_as_group_summary": set_as_group_summary,
-                "group_alert_behavior": group_alert_behavior,
-                "icon": icon,
-                "large_icon": large_icon,
-                "large_icon_type": large_icon_type,
-                "color": color,
-                "colorized": colorized,
-                **_sound_args(sound, sound_uri),
-                "ongoing": ongoing,
-                "auto_cancel": auto_cancel,
-                "silent": silent,
-                "only_alert_once": only_alert_once,
-                "visibility": visibility,
-                "sub_text": sub_text,
-                **_dismiss_options(dismiss_mode),
-                "channel_bypass_dnd": channel_bypass_dnd,
-                "vibration_pattern": vibration_pattern,
-                "timeout_after": timeout_after,
-                "category": category,
             },
         )
         return self._check_error(result)
@@ -1004,57 +952,29 @@ class FletAndroidNotifications(ft.Service):
         category: Optional[str] = None,
     ):
         """Repeat at duration_seconds intervals. Other options match show_notification; native failures raise NotificationError."""
-        _validate_enum(importance, _VALID_IMPORTANCES, "importance")
-        _validate_request(notification_id, progress, max_progress, indeterminate, timeout_after)
-        _validate_enum(group_alert_behavior, _VALID_GROUP_ALERT_BEHAVIORS, "group_alert_behavior")
-        large_icon, large_icon_type = _validate_appearance(
-            large_icon=large_icon, large_icon_type=large_icon_type,
-            color=color, visibility=visibility, category=category,
-        )
         _validate_enum(schedule_mode, _PERIODIC_MODES, "schedule_mode")
         if type(duration_seconds) not in (int, float) or not 60 <= duration_seconds <= (2**31 - 1) / 1000:
             raise ValueError("duration_seconds must be at least 60 and fit signed 32-bit milliseconds")
         result = await self._invoke_method(
             method_name="periodically_show_with_duration",
             arguments={
-                "id": notification_id,
-                "title": title,
-                "body": body,
+                **_notification_options(
+                    notification_id=notification_id, title=title, body=body,
+                    payload=payload, actions=actions, channel_id=channel_id,
+                    channel_name=channel_name, channel_description=channel_description, importance=importance,
+                    play_sound=play_sound, enable_vibration=enable_vibration, style=style,
+                    show_progress=show_progress, max_progress=max_progress, progress=progress,
+                    indeterminate=indeterminate, group_key=group_key, set_as_group_summary=set_as_group_summary,
+                    group_alert_behavior=group_alert_behavior, icon=icon, large_icon=large_icon,
+                    large_icon_type=large_icon_type, color=color, colorized=colorized,
+                    sound=sound, sound_uri=sound_uri, ongoing=ongoing,
+                    auto_cancel=auto_cancel, silent=silent, only_alert_once=only_alert_once,
+                    visibility=visibility, sub_text=sub_text, dismiss_mode=dismiss_mode,
+                    channel_bypass_dnd=channel_bypass_dnd, vibration_pattern=vibration_pattern, timeout_after=timeout_after,
+                    category=category,
+                ),
                 "duration_ms": int(duration_seconds * 1000),
                 "schedule_mode": schedule_mode,
-                "payload": payload,
-                "actions": _normalize_actions(actions),
-                "channel_id": channel_id,
-                "channel_name": channel_name,
-                "channel_description": channel_description,
-                "importance": importance,
-                "play_sound": play_sound,
-                "enable_vibration": enable_vibration,
-                "style": style.to_dict() if style else None,
-                "show_progress": show_progress,
-                "max_progress": max_progress,
-                "progress": progress,
-                "indeterminate": indeterminate,
-                "group_key": group_key,
-                "set_as_group_summary": set_as_group_summary,
-                "group_alert_behavior": group_alert_behavior,
-                "icon": icon,
-                "large_icon": large_icon,
-                "large_icon_type": large_icon_type,
-                "color": color,
-                "colorized": colorized,
-                **_sound_args(sound, sound_uri),
-                "ongoing": ongoing,
-                "auto_cancel": auto_cancel,
-                "silent": silent,
-                "only_alert_once": only_alert_once,
-                "visibility": visibility,
-                "sub_text": sub_text,
-                **_dismiss_options(dismiss_mode),
-                "channel_bypass_dnd": channel_bypass_dnd,
-                "vibration_pattern": vibration_pattern,
-                "timeout_after": timeout_after,
-                "category": category,
             },
         )
         return self._check_error(result)
@@ -1109,62 +1029,34 @@ class FletAndroidNotifications(ft.Service):
         """Start a foreground notification service with a nonzero ID and declared types. Stop with stop_foreground_service(). Android restrictions apply; Python execution is not guaranteed."""
         if notification_id == 0:
             raise ValueError("notification_id must not be 0 for foreground services (Android constraint)")
-        _validate_enum(importance, _VALID_IMPORTANCES, "importance")
-        _validate_request(notification_id, progress, max_progress, indeterminate, timeout_after)
-        _validate_enum(group_alert_behavior, _VALID_GROUP_ALERT_BEHAVIORS, "group_alert_behavior")
         _validate_enum(start_type, _VALID_START_TYPES, "start_type")
         if foreground_service_types is not None:
             for fst in foreground_service_types:
                 _validate_enum(fst, _VALID_FOREGROUND_SERVICE_TYPES, "foreground_service_type")
-        large_icon, large_icon_type = _validate_appearance(
-            large_icon=large_icon, large_icon_type=large_icon_type,
-            color=color, visibility=visibility, category=category,
-        )
         result = await self._invoke_method(
             method_name="start_foreground_service",
             arguments={
-                "id": notification_id,
-                "title": title,
-                "body": body,
-                "payload": payload,
+                **_notification_options(
+                    notification_id=notification_id, title=title, body=body,
+                    payload=payload, actions=actions, channel_id=channel_id,
+                    channel_name=channel_name, channel_description=channel_description, importance=importance,
+                    play_sound=play_sound, enable_vibration=enable_vibration, style=style,
+                    show_progress=show_progress, max_progress=max_progress, progress=progress,
+                    indeterminate=indeterminate, group_key=group_key, set_as_group_summary=set_as_group_summary,
+                    group_alert_behavior=group_alert_behavior, icon=icon, large_icon=large_icon,
+                    large_icon_type=large_icon_type, color=color, colorized=colorized,
+                    sound=sound, sound_uri=sound_uri, ongoing=ongoing,
+                    auto_cancel=auto_cancel, silent=silent, only_alert_once=only_alert_once,
+                    visibility=visibility, sub_text=sub_text, dismiss_mode=dismiss_mode,
+                    channel_bypass_dnd=channel_bypass_dnd, vibration_pattern=vibration_pattern, timeout_after=timeout_after,
+                    category=category,
+                ),
                 "start_type": start_type,
                 "foreground_service_types": foreground_service_types,
                 "when": int(when.timestamp() * 1000) if when is not None else None,
                 "show_when": show_when,
                 "uses_chronometer": uses_chronometer,
                 "chronometer_count_down": chronometer_count_down,
-                "actions": _normalize_actions(actions),
-                "channel_id": channel_id,
-                "channel_name": channel_name,
-                "channel_description": channel_description,
-                "importance": importance,
-                "play_sound": play_sound,
-                "enable_vibration": enable_vibration,
-                "style": style.to_dict() if style else None,
-                "show_progress": show_progress,
-                "max_progress": max_progress,
-                "progress": progress,
-                "indeterminate": indeterminate,
-                "group_key": group_key,
-                "set_as_group_summary": set_as_group_summary,
-                "group_alert_behavior": group_alert_behavior,
-                "icon": icon,
-                "large_icon": large_icon,
-                "large_icon_type": large_icon_type,
-                "color": color,
-                "colorized": colorized,
-                **_sound_args(sound, sound_uri),
-                "ongoing": ongoing,
-                "auto_cancel": auto_cancel,
-                "silent": silent,
-                "only_alert_once": only_alert_once,
-                "visibility": visibility,
-                "sub_text": sub_text,
-                **_dismiss_options(dismiss_mode),
-                "channel_bypass_dnd": channel_bypass_dnd,
-                "vibration_pattern": vibration_pattern,
-                "timeout_after": timeout_after,
-                "category": category,
             },
         )
         return self._check_error(result)

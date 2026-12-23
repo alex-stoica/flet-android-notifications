@@ -1055,163 +1055,39 @@ mixin _NotificationMethods {
           }
           return "ok";
         case "show_notification":
-          final a = Map<String, dynamic>.from(args as Map);
-          final importance = _parseImportance(a["importance"] as String);
-          final rawStyle = a["style"];
-          final styleInfo = _parseStyleInformation(
-              rawStyle != null ? Map<String, dynamic>.from(rawStyle as Map) : null);
-          await _showNotification(
-            a["id"] as int,
-            a["title"] as String,
-            a["body"] as String,
-            tag: a["tag"] as String?,
-            payload: a["payload"] as String,
-            channelId: a["channel_id"] as String,
-            channelName: a["channel_name"] as String,
-            channelDescription: a["channel_description"] as String,
-            importance: importance,
-            priority: _priorityFromImportance(importance),
-            playSound: a["play_sound"] as bool,
-            enableVibration: a["enable_vibration"] as bool,
-            actions: _parseActions(a["actions"] as List<dynamic>),
-            styleInformation: styleInfo,
-            showProgress: a["show_progress"] as bool? ?? false,
-            maxProgress: a["max_progress"] as int? ?? 0,
-            progress: a["progress"] as int? ?? 0,
-            indeterminate: a["indeterminate"] as bool? ?? false,
-            groupKey: a["group_key"] as String?,
-            setAsGroupSummary: a["set_as_group_summary"] as bool? ?? false,
-            groupAlertBehavior: _parseGroupAlertBehavior(
-                a["group_alert_behavior"] as String? ?? "all"),
-            icon: a["icon"] as String?,
-            largeIcon: _parseLargeIcon(
-                a["large_icon"] as String?,
-                a["large_icon_type"] as String? ?? "drawable_resource"),
-            color: _parseColor(a["color"] as String?),
-            colorized: a["colorized"] as bool? ?? false,
-            sound: _parseSound(a),
-            ongoing: a["ongoing"] as bool? ?? false,
-            autoCancel: a["auto_cancel"] as bool? ?? true,
-            silent: a["silent"] as bool? ?? false,
-            onlyAlertOnce: a["only_alert_once"] as bool? ?? false,
-            visibility: _parseVisibility(a["visibility"] as String?),
-            subText: a["sub_text"] as String?,
-            dismissIsolate: _dismissIsolate(a["dismiss_mode"] as String?),
-            channelBypassDnd: a["channel_bypass_dnd"] as bool? ?? false,
-            vibrationPattern: a["vibration_pattern"] != null
-                ? Int64List.fromList(
-                    (a["vibration_pattern"] as List<dynamic>).cast<int>())
-                : null,
-            timeoutAfter: a["timeout_after"] as int?,
-            category: _parseCategory(a["category"] as String?),
-            fullScreenIntent: a["full_screen_intent"] as bool? ?? false,
-          );
-          return "ok";
         case "schedule_notification":
+          if (!await _ensureInitialized()) {
+            throw Exception('Notification plugin failed to initialize');
+          }
           final a = Map<String, dynamic>.from(args as Map);
-          final importance = _parseImportance(a["importance"] as String);
-          final rawStyle = a["style"];
-          final styleInfo = _parseStyleInformation(
-              rawStyle != null ? Map<String, dynamic>.from(rawStyle as Map) : null);
-          await _scheduleNotification(
-            a["id"] as int,
-            a["title"] as String,
-            a["body"] as String,
-            scheduledEpochMs: a["scheduled_epoch_ms"] as int,
-            timeZone: a["time_zone"] as String? ?? "UTC",
-            payload: a["payload"] as String,
-            channelId: a["channel_id"] as String,
-            channelName: a["channel_name"] as String,
-            channelDescription: a["channel_description"] as String,
-            importance: importance,
-            priority: _priorityFromImportance(importance),
-            playSound: a["play_sound"] as bool,
-            enableVibration: a["enable_vibration"] as bool,
-            actions: _parseActions(a["actions"] as List<dynamic>),
-            scheduleMode: _parseAndroidScheduleMode(
-                a["schedule_mode"] as String),
-            matchDateTimeComponents: _parseDateTimeComponents(
-                a["match_date_time_components"] as String?),
-            styleInformation: styleInfo,
-            showProgress: a["show_progress"] as bool? ?? false,
-            maxProgress: a["max_progress"] as int? ?? 0,
-            progress: a["progress"] as int? ?? 0,
-            indeterminate: a["indeterminate"] as bool? ?? false,
-            groupKey: a["group_key"] as String?,
-            setAsGroupSummary: a["set_as_group_summary"] as bool? ?? false,
-            groupAlertBehavior: _parseGroupAlertBehavior(
-                a["group_alert_behavior"] as String? ?? "all"),
-            icon: a["icon"] as String?,
-            largeIcon: _parseLargeIcon(
-                a["large_icon"] as String?,
-                a["large_icon_type"] as String? ?? "drawable_resource"),
-            color: _parseColor(a["color"] as String?),
-            colorized: a["colorized"] as bool? ?? false,
-            sound: _parseSound(a),
-            ongoing: a["ongoing"] as bool? ?? false,
-            autoCancel: a["auto_cancel"] as bool? ?? true,
-            silent: a["silent"] as bool? ?? false,
-            onlyAlertOnce: a["only_alert_once"] as bool? ?? false,
-            visibility: _parseVisibility(a["visibility"] as String?),
-            subText: a["sub_text"] as String?,
-            dismissIsolate: _dismissIsolate(a["dismiss_mode"] as String?),
-            channelBypassDnd: a["channel_bypass_dnd"] as bool? ?? false,
-            vibrationPattern: a["vibration_pattern"] != null
-                ? Int64List.fromList(
-                    (a["vibration_pattern"] as List<dynamic>).cast<int>())
-                : null,
-            timeoutAfter: a["timeout_after"] as int?,
-            category: _parseCategory(a["category"] as String?),
-            fullScreenIntent: a["full_screen_intent"] as bool? ?? false,
-          );
+          final details = _detailsFromArgs(a);
+          if (name == "show_notification") {
+            await _plugin.show(
+              id: a["id"] as int,
+              title: a["title"] as String,
+              body: a["body"] as String,
+              notificationDetails: details,
+              payload: a["payload"] as String,
+            );
+          } else {
+            final match = _parseDateTimeComponents(a["match_date_time_components"] as String?);
+            final zone = match == null ? tz.UTC : tz.getLocation(a["time_zone"] as String? ?? "UTC");
+            await _plugin.zonedSchedule(
+              id: a["id"] as int,
+              title: a["title"] as String,
+              body: a["body"] as String,
+              scheduledDate: tz.TZDateTime.fromMillisecondsSinceEpoch(zone, a["scheduled_epoch_ms"] as int),
+              notificationDetails: details,
+              androidScheduleMode: _parseAndroidScheduleMode(a["schedule_mode"] as String),
+              payload: a["payload"] as String,
+              matchDateTimeComponents: match,
+            );
+          }
           return "ok";
         case "periodically_show":
           await _ensureInitialized();
           final a = Map<String, dynamic>.from(args as Map);
-          final importance = _parseImportance(a["importance"] as String);
-          final rawStyle = a["style"];
-          final styleInfo = _parseStyleInformation(
-              rawStyle != null ? Map<String, dynamic>.from(rawStyle as Map) : null);
-          final details = _buildNotificationDetails(
-            channelId: a["channel_id"] as String,
-            channelName: a["channel_name"] as String,
-            channelDescription: a["channel_description"] as String,
-            importance: importance,
-            priority: _priorityFromImportance(importance),
-            playSound: a["play_sound"] as bool,
-            enableVibration: a["enable_vibration"] as bool,
-            actions: _parseActions(a["actions"] as List<dynamic>),
-            styleInformation: styleInfo,
-            showProgress: a["show_progress"] as bool? ?? false,
-            maxProgress: a["max_progress"] as int? ?? 0,
-            progress: a["progress"] as int? ?? 0,
-            indeterminate: a["indeterminate"] as bool? ?? false,
-            groupKey: a["group_key"] as String?,
-            setAsGroupSummary: a["set_as_group_summary"] as bool? ?? false,
-            groupAlertBehavior: _parseGroupAlertBehavior(
-                a["group_alert_behavior"] as String? ?? "all"),
-            icon: a["icon"] as String?,
-            largeIcon: _parseLargeIcon(
-                a["large_icon"] as String?,
-                a["large_icon_type"] as String? ?? "drawable_resource"),
-            color: _parseColor(a["color"] as String?),
-            colorized: a["colorized"] as bool? ?? false,
-            sound: _parseSound(a),
-            ongoing: a["ongoing"] as bool? ?? false,
-            autoCancel: a["auto_cancel"] as bool? ?? true,
-            silent: a["silent"] as bool? ?? false,
-            onlyAlertOnce: a["only_alert_once"] as bool? ?? false,
-            visibility: _parseVisibility(a["visibility"] as String?),
-            subText: a["sub_text"] as String?,
-            dismissIsolate: _dismissIsolate(a["dismiss_mode"] as String?),
-            channelBypassDnd: a["channel_bypass_dnd"] as bool? ?? false,
-            vibrationPattern: a["vibration_pattern"] != null
-                ? Int64List.fromList(
-                    (a["vibration_pattern"] as List<dynamic>).cast<int>())
-                : null,
-            timeoutAfter: a["timeout_after"] as int?,
-            category: _parseCategory(a["category"] as String?),
-          );
+          final details = _detailsFromArgs(a);
           await _plugin.periodicallyShow(
             id: a["id"] as int,
             title: a["title"] as String,
@@ -1230,50 +1106,7 @@ mixin _NotificationMethods {
           if (durationMs is! int || durationMs < 60000 || durationMs > 0x7fffffff) {
             throw ArgumentError('invalid duration_ms');
           }
-          final importance = _parseImportance(a["importance"] as String);
-          final rawStyle = a["style"];
-          final styleInfo = _parseStyleInformation(
-              rawStyle != null ? Map<String, dynamic>.from(rawStyle as Map) : null);
-          final details = _buildNotificationDetails(
-            channelId: a["channel_id"] as String,
-            channelName: a["channel_name"] as String,
-            channelDescription: a["channel_description"] as String,
-            importance: importance,
-            priority: _priorityFromImportance(importance),
-            playSound: a["play_sound"] as bool,
-            enableVibration: a["enable_vibration"] as bool,
-            actions: _parseActions(a["actions"] as List<dynamic>),
-            styleInformation: styleInfo,
-            showProgress: a["show_progress"] as bool? ?? false,
-            maxProgress: a["max_progress"] as int? ?? 0,
-            progress: a["progress"] as int? ?? 0,
-            indeterminate: a["indeterminate"] as bool? ?? false,
-            groupKey: a["group_key"] as String?,
-            setAsGroupSummary: a["set_as_group_summary"] as bool? ?? false,
-            groupAlertBehavior: _parseGroupAlertBehavior(
-                a["group_alert_behavior"] as String? ?? "all"),
-            icon: a["icon"] as String?,
-            largeIcon: _parseLargeIcon(
-                a["large_icon"] as String?,
-                a["large_icon_type"] as String? ?? "drawable_resource"),
-            color: _parseColor(a["color"] as String?),
-            colorized: a["colorized"] as bool? ?? false,
-            sound: _parseSound(a),
-            ongoing: a["ongoing"] as bool? ?? false,
-            autoCancel: a["auto_cancel"] as bool? ?? true,
-            silent: a["silent"] as bool? ?? false,
-            onlyAlertOnce: a["only_alert_once"] as bool? ?? false,
-            visibility: _parseVisibility(a["visibility"] as String?),
-            subText: a["sub_text"] as String?,
-            dismissIsolate: _dismissIsolate(a["dismiss_mode"] as String?),
-            channelBypassDnd: a["channel_bypass_dnd"] as bool? ?? false,
-            vibrationPattern: a["vibration_pattern"] != null
-                ? Int64List.fromList(
-                    (a["vibration_pattern"] as List<dynamic>).cast<int>())
-                : null,
-            timeoutAfter: a["timeout_after"] as int?,
-            category: _parseCategory(a["category"] as String?),
-          );
+          final details = _detailsFromArgs(a);
           await _plugin.periodicallyShowWithDuration(
             id: a["id"] as int,
             title: a["title"] as String,
@@ -1288,54 +1121,7 @@ mixin _NotificationMethods {
         case "start_foreground_service":
           await _ensureInitialized();
           final a = Map<String, dynamic>.from(args as Map);
-          final importance = _parseImportance(a["importance"] as String);
-          final rawStyle = a["style"];
-          final styleInfo = _parseStyleInformation(
-              rawStyle != null ? Map<String, dynamic>.from(rawStyle as Map) : null);
-          final details = _buildNotificationDetails(
-            when: a["when"] as int?,
-            showWhen: a["show_when"] as bool? ?? true,
-            usesChronometer: a["uses_chronometer"] as bool? ?? false,
-            chronometerCountDown: a["chronometer_count_down"] as bool? ?? false,
-            channelId: a["channel_id"] as String,
-            channelName: a["channel_name"] as String,
-            channelDescription: a["channel_description"] as String,
-            importance: importance,
-            priority: _priorityFromImportance(importance),
-            playSound: a["play_sound"] as bool,
-            enableVibration: a["enable_vibration"] as bool,
-            actions: _parseActions(a["actions"] as List<dynamic>),
-            styleInformation: styleInfo,
-            showProgress: a["show_progress"] as bool? ?? false,
-            maxProgress: a["max_progress"] as int? ?? 0,
-            progress: a["progress"] as int? ?? 0,
-            indeterminate: a["indeterminate"] as bool? ?? false,
-            groupKey: a["group_key"] as String?,
-            setAsGroupSummary: a["set_as_group_summary"] as bool? ?? false,
-            groupAlertBehavior: _parseGroupAlertBehavior(
-                a["group_alert_behavior"] as String? ?? "all"),
-            icon: a["icon"] as String?,
-            largeIcon: _parseLargeIcon(
-                a["large_icon"] as String?,
-                a["large_icon_type"] as String? ?? "drawable_resource"),
-            color: _parseColor(a["color"] as String?),
-            colorized: a["colorized"] as bool? ?? false,
-            sound: _parseSound(a),
-            ongoing: a["ongoing"] as bool? ?? false,
-            autoCancel: a["auto_cancel"] as bool? ?? true,
-            silent: a["silent"] as bool? ?? false,
-            onlyAlertOnce: a["only_alert_once"] as bool? ?? false,
-            visibility: _parseVisibility(a["visibility"] as String?),
-            subText: a["sub_text"] as String?,
-            dismissIsolate: _dismissIsolate(a["dismiss_mode"] as String?),
-            channelBypassDnd: a["channel_bypass_dnd"] as bool? ?? false,
-            vibrationPattern: a["vibration_pattern"] != null
-                ? Int64List.fromList(
-                    (a["vibration_pattern"] as List<dynamic>).cast<int>())
-                : null,
-            timeoutAfter: a["timeout_after"] as int?,
-            category: _parseCategory(a["category"] as String?),
-          );
+          final details = _detailsFromArgs(a);
           final android = _plugin.resolvePlatformSpecificImplementation<
               AndroidFlutterLocalNotificationsPlugin>();
           if (android == null) throw Exception('Android platform not available');
@@ -1511,191 +1297,56 @@ mixin _NotificationMethods {
     }
   }
 
-  Future<void> _showNotification(
-    int id,
-    String title,
-    String body, {
-    String? tag,
-    required String payload,
-    required String channelId,
-    required String channelName,
-    required String channelDescription,
-    required Importance importance,
-    required Priority priority,
-    required bool playSound,
-    required bool enableVibration,
-    required List<AndroidNotificationAction> actions,
-    StyleInformation? styleInformation,
-    bool showProgress = false,
-    int maxProgress = 0,
-    int progress = 0,
-    bool indeterminate = false,
-    String? groupKey,
-    bool setAsGroupSummary = false,
-    GroupAlertBehavior groupAlertBehavior = GroupAlertBehavior.all,
-    String? icon,
-    AndroidBitmap<Object>? largeIcon,
-    Color? color,
-    bool colorized = false,
-    AndroidNotificationSound? sound,
-    bool ongoing = false,
-    bool autoCancel = true,
-    bool silent = false,
-    bool onlyAlertOnce = false,
-    NotificationVisibility? visibility,
-    String? subText,
-    NotificationDismissedIsolate? dismissIsolate,
-    bool channelBypassDnd = false,
-    Int64List? vibrationPattern,
-    int? timeoutAfter,
-    AndroidNotificationCategory? category,
-    bool fullScreenIntent = false,
-  }) async {
-    final initialized = await _ensureInitialized();
-    if (!initialized) {
-      throw Exception('Notification plugin failed to initialize');
-    }
-
-
-    final details = _buildNotificationDetails(
-      tag: tag,
-      channelId: channelId,
-      channelName: channelName,
-      channelDescription: channelDescription,
+  NotificationDetails _detailsFromArgs(Map<String, dynamic> a) {
+    final importance = _parseImportance(a["importance"] as String);
+    final rawStyle = a["style"];
+    final styleInfo = _parseStyleInformation(
+        rawStyle != null ? Map<String, dynamic>.from(rawStyle as Map) : null);
+    return _buildNotificationDetails(
+      tag: a["tag"] as String?,
+      when: a["when"] as int?,
+      showWhen: a["show_when"] as bool? ?? true,
+      usesChronometer: a["uses_chronometer"] as bool? ?? false,
+      chronometerCountDown: a["chronometer_count_down"] as bool? ?? false,
+      fullScreenIntent: a["full_screen_intent"] as bool? ?? false,
+      channelId: a["channel_id"] as String,
+      channelName: a["channel_name"] as String,
+      channelDescription: a["channel_description"] as String,
       importance: importance,
-      priority: priority,
-      playSound: playSound,
-      enableVibration: enableVibration,
-      actions: actions,
-      styleInformation: styleInformation,
-      showProgress: showProgress,
-      maxProgress: maxProgress,
-      progress: progress,
-      indeterminate: indeterminate,
-      groupKey: groupKey,
-      setAsGroupSummary: setAsGroupSummary,
-      groupAlertBehavior: groupAlertBehavior,
-      icon: icon,
-      largeIcon: largeIcon,
-      color: color,
-      colorized: colorized,
-      sound: sound,
-      ongoing: ongoing,
-      autoCancel: autoCancel,
-      silent: silent,
-      onlyAlertOnce: onlyAlertOnce,
-      visibility: visibility,
-      subText: subText,
-      dismissIsolate: dismissIsolate,
-      channelBypassDnd: channelBypassDnd,
-      vibrationPattern: vibrationPattern,
-      timeoutAfter: timeoutAfter,
-      category: category,
-      fullScreenIntent: fullScreenIntent,
-    );
-
-    await _plugin.show(id: id, title: title, body: body, notificationDetails: details, payload: payload);
-  }
-
-  Future<void> _scheduleNotification(
-    int id,
-    String title,
-    String body, {
-    required int scheduledEpochMs,
-    required String timeZone,
-    required String payload,
-    required String channelId,
-    required String channelName,
-    required String channelDescription,
-    required Importance importance,
-    required Priority priority,
-    required bool playSound,
-    required bool enableVibration,
-    required List<AndroidNotificationAction> actions,
-    required AndroidScheduleMode scheduleMode,
-    required DateTimeComponents? matchDateTimeComponents,
-    StyleInformation? styleInformation,
-    bool showProgress = false,
-    int maxProgress = 0,
-    int progress = 0,
-    bool indeterminate = false,
-    String? groupKey,
-    bool setAsGroupSummary = false,
-    GroupAlertBehavior groupAlertBehavior = GroupAlertBehavior.all,
-    String? icon,
-    AndroidBitmap<Object>? largeIcon,
-    Color? color,
-    bool colorized = false,
-    AndroidNotificationSound? sound,
-    bool ongoing = false,
-    bool autoCancel = true,
-    bool silent = false,
-    bool onlyAlertOnce = false,
-    NotificationVisibility? visibility,
-    String? subText,
-    NotificationDismissedIsolate? dismissIsolate,
-    bool channelBypassDnd = false,
-    Int64List? vibrationPattern,
-    int? timeoutAfter,
-    AndroidNotificationCategory? category,
-    bool fullScreenIntent = false,
-  }) async {
-    final initialized = await _ensureInitialized();
-    if (!initialized) {
-      throw Exception('Notification plugin failed to initialize');
-    }
-
-    final scheduledDate = tz.TZDateTime.from(
-      DateTime.fromMillisecondsSinceEpoch(scheduledEpochMs, isUtc: true),
-      // One-offs retain their exact instant, including the repeated DST hour.
-      matchDateTimeComponents == null ? tz.UTC : tz.getLocation(timeZone),
-    );
-
-    final details = _buildNotificationDetails(
-      channelId: channelId,
-      channelName: channelName,
-      channelDescription: channelDescription,
-      importance: importance,
-      priority: priority,
-      playSound: playSound,
-      enableVibration: enableVibration,
-      actions: actions,
-      styleInformation: styleInformation,
-      showProgress: showProgress,
-      maxProgress: maxProgress,
-      progress: progress,
-      indeterminate: indeterminate,
-      groupKey: groupKey,
-      setAsGroupSummary: setAsGroupSummary,
-      groupAlertBehavior: groupAlertBehavior,
-      icon: icon,
-      largeIcon: largeIcon,
-      color: color,
-      colorized: colorized,
-      sound: sound,
-      ongoing: ongoing,
-      autoCancel: autoCancel,
-      silent: silent,
-      onlyAlertOnce: onlyAlertOnce,
-      visibility: visibility,
-      subText: subText,
-      dismissIsolate: dismissIsolate,
-      channelBypassDnd: channelBypassDnd,
-      vibrationPattern: vibrationPattern,
-      timeoutAfter: timeoutAfter,
-      category: category,
-      fullScreenIntent: fullScreenIntent,
-    );
-
-    await _plugin.zonedSchedule(
-      id: id,
-      title: title,
-      body: body,
-      scheduledDate: scheduledDate,
-      notificationDetails: details,
-      androidScheduleMode: scheduleMode,
-      payload: payload,
-      matchDateTimeComponents: matchDateTimeComponents,
+      priority: _priorityFromImportance(importance),
+      playSound: a["play_sound"] as bool,
+      enableVibration: a["enable_vibration"] as bool,
+      actions: _parseActions(a["actions"] as List<dynamic>),
+      styleInformation: styleInfo,
+      showProgress: a["show_progress"] as bool? ?? false,
+      maxProgress: a["max_progress"] as int? ?? 0,
+      progress: a["progress"] as int? ?? 0,
+      indeterminate: a["indeterminate"] as bool? ?? false,
+      groupKey: a["group_key"] as String?,
+      setAsGroupSummary: a["set_as_group_summary"] as bool? ?? false,
+      groupAlertBehavior: _parseGroupAlertBehavior(
+          a["group_alert_behavior"] as String? ?? "all"),
+      icon: a["icon"] as String?,
+      largeIcon: _parseLargeIcon(
+          a["large_icon"] as String?,
+          a["large_icon_type"] as String? ?? "drawable_resource"),
+      color: _parseColor(a["color"] as String?),
+      colorized: a["colorized"] as bool? ?? false,
+      sound: _parseSound(a),
+      ongoing: a["ongoing"] as bool? ?? false,
+      autoCancel: a["auto_cancel"] as bool? ?? true,
+      silent: a["silent"] as bool? ?? false,
+      onlyAlertOnce: a["only_alert_once"] as bool? ?? false,
+      visibility: _parseVisibility(a["visibility"] as String?),
+      subText: a["sub_text"] as String?,
+      dismissIsolate: _dismissIsolate(a["dismiss_mode"] as String?),
+      channelBypassDnd: a["channel_bypass_dnd"] as bool? ?? false,
+      vibrationPattern: a["vibration_pattern"] != null
+          ? Int64List.fromList(
+              (a["vibration_pattern"] as List<dynamic>).cast<int>())
+          : null,
+      timeoutAfter: a["timeout_after"] as int?,
+      category: _parseCategory(a["category"] as String?),
     );
   }
 
